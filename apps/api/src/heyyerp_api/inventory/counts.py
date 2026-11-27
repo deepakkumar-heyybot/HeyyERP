@@ -289,13 +289,14 @@ async def post_adjustments(ctx: Ctx, count_id: UUID) -> None:
 
 
 async def load_for_approval(ctx: Ctx, count_id: UUID) -> DocInfo | None:
-    head = await one(ctx, "SELECT count_no, status FROM erp.stock_count WHERE count_id = :id",
+    head = await one(ctx, "SELECT count_no, status, unit_id FROM erp.stock_count "
+                     "WHERE count_id = :id",
                      {"id": count_id})
     if head is None:
         return None
     return DocInfo(
         title=f"Stock count {head['count_no']}", amount=None, department_id=None,
-        submittable=head["status"] == "PENDING_APPROVAL",
+        submittable=head["status"] == "PENDING_APPROVAL", unit_id=head["unit_id"],
         reason=f"The count is {str(head['status']).lower().replace('_', ' ')}")
 
 

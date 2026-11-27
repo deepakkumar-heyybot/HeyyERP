@@ -19,6 +19,7 @@ class DocInfo:
     department_id: UUID | None  # drives DEPARTMENT_HEAD steps
     submittable: bool  # False when the document is not in a state that may be submitted
     reason: str = ""  # shown to the user when submittable is False
+    unit_id: UUID | None = None  # the plant it belongs to; None for company-wide documents
 
 
 Loader = Callable[[Ctx, UUID], Awaitable[DocInfo | None]]

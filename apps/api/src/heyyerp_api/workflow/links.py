@@ -44,13 +44,15 @@ async def issue(ctx: Ctx, approval_id: UUID, step: int, user_id: UUID) -> str | 
         ctx, "SELECT i.status, i.current_step, i.route_snapshot, (i.route_snapshot->>'amount')::"
         "numeric AS amount, r.code AS role, ARRAY(SELECT p.code FROM erp.role_permission rp JOIN "
         "erp.permission p ON p.permission_id = rp.permission_id WHERE rp.role_id = r.role_id) "
-        "AS permissions FROM erp.approval_instance i, erp.app_user u JOIN "
+        "AS permissions, ARRAY(SELECT s.unit_id FROM erp.user_unit_scope s WHERE s.user_id = "
+        "u.user_id) AS units FROM erp.approval_instance i, erp.app_user u JOIN "
         "erp.role r ON r.role_id = u.role_id WHERE i.approval_id = :a AND u.user_id = :u AND "
         "u.status = 'ACTIVE'", {"a": approval_id, "u": user_id})
     if row is None or row["status"] != "PENDING" or row["current_step"] != step:
         return None
     if needs_mfa(row["role"], row["permissions"]) or not engine.holds_step(
-            row["route_snapshot"]["steps"][step - 1], user_id, row["role"]):
+            row["route_snapshot"]["steps"][step - 1], user_id, row["role"]
+    ) or not engine.plant_allows(row["units"], row["route_snapshot"]):
         return None
     cap = Decimal(str(await rules.get_value(ctx, "approvalLinkMaxAmount")))
     if row["amount"] is not None and row["amount"] > cap:

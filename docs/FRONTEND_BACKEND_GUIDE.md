@@ -489,6 +489,12 @@ says what uses it). A role with `fin.pay`, `fin.bill` or `fin.voucher` requires 
 role, not to one person; to give someone different rights, make a custom role. A copy of a role does not
 approve for its source until an approval rule names it.
 
+**Approvals and plants:** a user limited to some plants sees, counts and decides only the approvals of
+those plants (also in "All pending"); another plant's approval answers 404. Notifications, reminders and
+approve links go only to that plant's approvers, and a delegation never widens either person's plants.
+Company-wide documents (vendors, bills of material) are open to the role in every plant. Approvals made
+before 28 Nov 2026 have no plant on file and show only to all-plant users.
+
 ## 9. Every endpoint
 
 Generated from the code (`python apps/api/scripts/endpoint_inventory.py`). "Needs" is the permission

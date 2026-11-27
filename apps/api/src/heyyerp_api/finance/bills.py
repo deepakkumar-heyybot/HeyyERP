@@ -446,12 +446,13 @@ async def cancel_bill(bill_id: UUID, ctx: Ctx = Depends(manage)) -> BillOut:
 # ------------------------------------------------------------------ approval adapter
 async def load_for_approval(ctx: Ctx, bill_id: UUID) -> DocInfo | None:
     head = await one(
-        ctx, "SELECT supplier_invoice_no, status, taxable_amount + tax_amount AS gross FROM "
-        "erp.supplier_bill WHERE bill_id = :id", {"id": bill_id})
+        ctx, "SELECT supplier_invoice_no, status, unit_id, taxable_amount + tax_amount AS gross "
+        "FROM erp.supplier_bill WHERE bill_id = :id", {"id": bill_id})
     if head is None:
         return None
     return DocInfo(
         title=f"Supplier bill {head['supplier_invoice_no']}", amount=head["gross"],
+        unit_id=head["unit_id"],
         department_id=None, submittable=head["status"] == "PENDING_APPROVAL",
         reason=f"The bill is {str(head['status']).lower().replace('_', ' ')}")
 

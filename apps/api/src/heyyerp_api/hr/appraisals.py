@@ -212,7 +212,8 @@ async def reopen(appraisal_id: UUID, ctx: Ctx = Depends(manage)) -> AppraisalOut
 
 async def load_for_approval(ctx: Ctx, appraisal_id: UUID) -> DocInfo | None:
     row = await one(
-        ctx, "SELECT a.status, a.fiscal_year, e.full_name, e.department_id FROM erp.appraisal a "
+        ctx, "SELECT a.status, a.fiscal_year, e.full_name, e.department_id, e.unit_id "
+        "FROM erp.appraisal a "
         "JOIN erp.employee e ON e.employee_id = a.employee_id WHERE a.appraisal_id = :id",
         {"id": appraisal_id})
     if row is None:
@@ -220,6 +221,7 @@ async def load_for_approval(ctx: Ctx, appraisal_id: UUID) -> DocInfo | None:
     return DocInfo(
         title=f"Appraisal {row['fiscal_year']}, {row['full_name']}", amount=None,
         department_id=row["department_id"], submittable=row["status"] == "PENDING_APPROVAL",
+        unit_id=row["unit_id"],
         reason=f"The appraisal is {str(row['status']).lower().replace('_', ' ')}")
 
 

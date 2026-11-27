@@ -645,7 +645,8 @@ async def close_po(po_id: UUID, ctx: Ctx = Depends(write)) -> PoOut:
 
 # ------------------------------------------------------------------ approval adapter
 async def load_for_approval(ctx: Ctx, po_id: UUID) -> DocInfo | None:
-    head = await one(ctx, "SELECT po_no, status FROM erp.purchase_order WHERE po_id = :id",
+    head = await one(ctx, "SELECT po_no, status, unit_id FROM erp.purchase_order "
+                     "WHERE po_id = :id",
                      {"id": po_id})
     if head is None:
         return None
@@ -658,6 +659,7 @@ async def load_for_approval(ctx: Ctx, po_id: UUID) -> DocInfo | None:
         gross += net + gst
     return DocInfo(
         title=f"Purchase order {head['po_no']}", amount=gross, department_id=None,
+        unit_id=head["unit_id"],
         submittable=head["status"] == "PENDING_APPROVAL",
         reason=f"The order is {str(head['status']).lower().replace('_', ' ')}",
     )

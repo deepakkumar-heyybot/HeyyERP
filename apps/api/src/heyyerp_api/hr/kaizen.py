@@ -225,13 +225,15 @@ async def submit(body: KaizenIn, ctx: Ctx = Depends(submit_perm)) -> KaizenOut:
 
 async def load_for_approval(ctx: Ctx, kaizen_id: UUID) -> DocInfo | None:
     row = await one(
-        ctx, "SELECT kaizen_no, title, status, department_id, estimated_saving FROM erp.kaizen "
+        ctx, "SELECT kaizen_no, title, status, department_id, unit_id, estimated_saving "
+        "FROM erp.kaizen "
         "WHERE kaizen_id = :id", {"id": kaizen_id})
     if row is None:
         return None
     return DocInfo(
         title=f"Kaizen {row['kaizen_no']}: {row['title']}", amount=row["estimated_saving"],
         department_id=row["department_id"], submittable=row["status"] == "SUBMITTED",
+        unit_id=row["unit_id"],
         reason=f"The kaizen is {str(row['status']).lower()}")
 
 

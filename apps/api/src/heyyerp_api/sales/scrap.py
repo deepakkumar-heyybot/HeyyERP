@@ -220,12 +220,13 @@ async def get_scrap_sale(scrap_id: UUID, ctx: Ctx = Depends(read)) -> ScrapOut:
 
 # ------------------------------------------------------------------ approval adapter
 async def load_for_approval(ctx: Ctx, scrap_id: UUID) -> DocInfo | None:
-    head = await one(ctx, "SELECT sale_no, amount, status FROM erp.scrap_sale WHERE "
+    head = await one(ctx, "SELECT sale_no, amount, status, unit_id FROM erp.scrap_sale WHERE "
                      "scrap_sale_id = :id", {"id": scrap_id})
     if head is None:
         return None
     return DocInfo(
         title=f"Scrap sale {head['sale_no']}", amount=head["amount"], department_id=None,
+        unit_id=head["unit_id"],
         submittable=head["status"] == "PENDING_APPROVAL",
         reason=f"The scrap sale is {str(head['status']).lower().replace('_', ' ')}")
 

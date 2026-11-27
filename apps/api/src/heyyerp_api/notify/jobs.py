@@ -41,7 +41,10 @@ class SystemCtx:
 
 async def step_recipients(ctx: Ctx, approval_id: Any, payload: dict[str, Any]) -> list[Any]:
     if payload.get("role"):
-        return await engine.role_holders(ctx, payload["role"])
+        found = await one(ctx, "SELECT route_snapshot FROM erp.approval_instance WHERE "
+                          "approval_id = :id", {"id": approval_id})
+        return (await engine.role_holders(ctx, payload["role"], found["route_snapshot"])
+                if found else [])
     row = await one(
         ctx, "SELECT route_snapshot->'steps'->(CAST(:step AS int) - 1)->>'user_id' AS uid FROM "
         "erp.approval_instance WHERE approval_id = :id", {"step": payload.get("step", 1),

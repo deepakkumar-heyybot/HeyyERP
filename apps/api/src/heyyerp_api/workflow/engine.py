@@ -94,9 +94,36 @@ def holds_step(step: dict[str, Any], user_id: UUID, role: str) -> bool:
     return bool(step["role"] == role)
 
 
+# Plant scope of approvals (FR-ADM-04). A route snapshot names the document's plant in `unit_id`;
+# null means company-wide (a vendor, a bill of material) and is open to the role in any plant. A
+# snapshot without the key was written before plants were recorded: only all-plant users get those.
+def plant_allows(unit_ids: Any, snapshot: dict[str, Any]) -> bool:
+    """Whether someone limited to `unit_ids` (empty or None: every plant) may act on it."""
+    if not unit_ids:
+        return True
+    if "unit_id" not in snapshot:
+        return False
+    unit = snapshot["unit_id"]
+    return unit is None or str(unit) in {str(u) for u in unit_ids}
+
+
+def covers_sql(user: str, known: str, unit: str) -> str:
+    """The same rule in SQL, for the user in column `user`."""
+    return (
+        f"(NOT EXISTS (SELECT 1 FROM erp.user_unit_scope s WHERE s.user_id = {user}) OR "
+        f"({known} AND ({unit} IS NULL OR EXISTS (SELECT 1 FROM erp.user_unit_scope s WHERE "
+        f"s.user_id = {user} AND CAST(s.unit_id AS text) = {unit}))))"
+    )
+
+
+SNAPSHOT_KNOWN = "jsonb_exists(i.route_snapshot, 'unit_id')"
+SNAPSHOT_UNIT = "(i.route_snapshot->>'unit_id')"
+
 # The people a person stands in for right now: those who delegated their role's approvals to them.
 DELEGATORS = (
-    "SELECT d.from_user_id AS uid, r.code AS role FROM erp.approval_delegation d JOIN "
+    "SELECT d.from_user_id AS uid, r.code AS role, ARRAY(SELECT s.unit_id FROM "
+    "erp.user_unit_scope s WHERE s.user_id = d.from_user_id) AS units "
+    "FROM erp.approval_delegation d JOIN "
     "erp.app_user f ON f.user_id = d.from_user_id AND f.status = 'ACTIVE' JOIN erp.role r ON "
     "r.role_id = f.role_id WHERE d.to_user_id = :duid AND d.active AND now() >= d.valid_from AND "
     "now() <= d.valid_to"
@@ -107,15 +134,21 @@ async def delegators(ctx: Ctx, user_id: UUID) -> list[dict[str, Any]]:
     return await rows(ctx, DELEGATORS, {"duid": user_id})
 
 
-async def role_holders(ctx: Ctx, role: str) -> list[UUID]:
-    """Everyone holding the role, and everyone standing in for one of them today."""
+async def role_holders(ctx: Ctx, role: str, snapshot: dict[str, Any]) -> list[UUID]:
+    """Everyone holding the role in the document's plant, and everyone standing in for one of
+    them today who may see that plant too."""
+    known, unit = "CAST(:known AS boolean)", "CAST(:unit AS text)"
     return [r["user_id"] for r in await rows(
         ctx, "SELECT u.user_id FROM erp.app_user u JOIN erp.role r ON r.role_id = u.role_id WHERE "
-        "r.code = :role AND u.status = 'ACTIVE' UNION SELECT d.to_user_id FROM "
+        f"r.code = :role AND u.status = 'ACTIVE' AND {covers_sql('u.user_id', known, unit)} "
+        "UNION SELECT d.to_user_id FROM "
         "erp.approval_delegation d JOIN erp.app_user f ON f.user_id = d.from_user_id AND "
         "f.status = 'ACTIVE' JOIN erp.role fr ON fr.role_id = f.role_id JOIN erp.app_user t ON "
         "t.user_id = d.to_user_id AND t.status = 'ACTIVE' WHERE fr.code = :role AND d.active AND "
-        "now() >= d.valid_from AND now() <= d.valid_to", {"role": role})]
+        "now() >= d.valid_from AND now() <= d.valid_to AND "
+        f"{covers_sql('f.user_id', known, unit)} AND {covers_sql('t.user_id', known, unit)}",
+        {"role": role, "known": "unit_id" in snapshot,
+         "unit": str(snapshot["unit_id"]) if snapshot.get("unit_id") else None})]
 
 
 async def emit(ctx: Ctx, event_type: str, approval_id: UUID, payload: dict[str, Any]) -> None:
@@ -137,7 +170,8 @@ async def submit(ctx: Ctx, document_type: str, document_id: UUID) -> UUID:
     if not has_permission(ctx.principal, doc_type.submit_permission):
         raise HTTPException(403, f"Requires permission {doc_type.submit_permission}")
     info: DocInfo | None = await doc_type.load(ctx, document_id)
-    if info is None:
+    if info is None or not plant_allows(ctx.principal.profile.unit_ids,
+                                        {"unit_id": info.unit_id}):
         raise not_found("Document")
     if not info.submittable:
         raise HTTPException(status.HTTP_409_CONFLICT, info.reason or "Document cannot be submitted")
@@ -165,7 +199,7 @@ async def submit(ctx: Ctx, document_type: str, document_id: UUID) -> UUID:
     remaining = [s for s in route if not s["skipped"]]
     approval_id = uuid4()
     snapshot = {"title": info.title, "amount": info.amount, "department_id": info.department_id,
-                "rule": rule["name"], "steps": route}
+                "unit_id": info.unit_id, "rule": rule["name"], "steps": route}
     with db_errors("Approval"):
         await one(
             ctx,
@@ -233,6 +267,9 @@ async def decide(
     ):
         raise HTTPException(status.HTTP_409_CONFLICT, "Already decided")
     me = ctx.principal.profile
+    snapshot = instance["route_snapshot"]
+    if not plant_allows(me.unit_ids, snapshot):
+        raise not_found("Approval")  # outside the plant it does not exist, as everywhere else
     if instance["submitted_by"] == me.app_user_id:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "You cannot decide your own submission")
     steps = instance["route_snapshot"]["steps"]
@@ -241,7 +278,7 @@ async def decide(
     on_behalf: UUID | None = None
     if not holds_step(step, me.app_user_id, me.role):
         for d in await delegators(ctx, me.app_user_id):
-            if holds_step(step, d["uid"], d["role"]):
+            if holds_step(step, d["uid"], d["role"]) and plant_allows(d["units"], snapshot):
                 on_behalf = d["uid"]
                 break
         if on_behalf is not None:
@@ -327,13 +364,20 @@ async def inbox(
         conditions.append(
             f"(({CURRENT}->>'user_id') = :uid OR (({CURRENT}->>'user_id') IS NULL "
             f"AND ({CURRENT}->>'role') = :role) OR ({CURRENT}->>'user_id') IN (SELECT "
-            f"CAST(uid AS text) FROM ({DELEGATORS}) dx) OR (({CURRENT}->>'user_id') IS NULL AND "
-            f"({CURRENT}->>'role') IN (SELECT role FROM ({DELEGATORS}) dy)))"
+            f"CAST(uid AS text) FROM ({DELEGATORS}) dx WHERE "
+            f"{covers_sql('dx.uid', SNAPSHOT_KNOWN, SNAPSHOT_UNIT)}) OR "
+            f"(({CURRENT}->>'user_id') IS NULL AND ({CURRENT}->>'role') IN (SELECT role FROM "
+            f"({DELEGATORS}) dy WHERE {covers_sql('dy.uid', SNAPSHOT_KNOWN, SNAPSHOT_UNIT)})))"
         )
         params |= {"uid": str(me.app_user_id), "role": me.role, "duid": me.app_user_id}
     elif not (has_permission(ctx.principal, "approval.view_all")
               or has_permission(ctx.principal, "approval.override")):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Requires permission approval.view_all")
+    if me.unit_ids:  # the viewer's own plants, whichever list is asked for
+        conditions.append(
+            f"{SNAPSHOT_KNOWN} AND ({SNAPSHOT_UNIT} IS NULL OR {SNAPSHOT_UNIT} = "
+            "ANY(CAST(:scope AS text[])))")
+        params["scope"] = [str(u) for u in me.unit_ids]
     where = " WHERE " + " AND ".join(conditions)
     items = await rows(
         ctx, f"{LIST_SQL}{where} ORDER BY i.submitted_at LIMIT :limit OFFSET :offset",
@@ -355,15 +399,20 @@ async def ensure_visible(ctx: Ctx, approval_id: UUID) -> None:
     if row is None:
         raise not_found("Approval")
     me = ctx.principal.profile
+    if row["submitted_by"] == me.app_user_id:
+        return
+    snapshot = row["route_snapshot"]
+    if not plant_allows(me.unit_ids, snapshot):
+        raise not_found("Approval")
     if (
         has_permission(ctx.principal, "approval.view_all")
         or has_permission(ctx.principal, "approval.override")
-        or row["submitted_by"] == me.app_user_id
-        or any(holds_step(s, me.app_user_id, me.role) for s in row["route_snapshot"]["steps"])
+        or any(holds_step(s, me.app_user_id, me.role) for s in snapshot["steps"])
     ):
         return
     for d in await delegators(ctx, me.app_user_id):
-        if any(holds_step(s, d["uid"], d["role"]) for s in row["route_snapshot"]["steps"]):
+        if plant_allows(d["units"], snapshot) and any(
+                holds_step(s, d["uid"], d["role"]) for s in snapshot["steps"]):
             return
     raise not_found("Approval")
 
@@ -435,7 +484,11 @@ async def notify_role(ctx: Ctx, approval_id: UUID, template: str, role: str | No
     """Tell everyone holding a role (on the channels the message uses); returns new in-app ones."""
     if role is None:
         return 0
-    people = await role_holders(ctx, role)
+    found = await one(ctx, "SELECT route_snapshot FROM erp.approval_instance WHERE "
+                      "approval_id = :id", {"id": approval_id})
+    if found is None:
+        return 0
+    people = await role_holders(ctx, role, found["route_snapshot"])
     if not people:
         return 0
     return await queue(ctx, people, template, "approval", approval_id,

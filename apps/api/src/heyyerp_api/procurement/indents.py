@@ -336,7 +336,7 @@ async def cancel_indent(indent_id: UUID, ctx: Ctx = Depends(raise_indent)) -> In
 # ------------------------------------------------------------------ approval adapter
 async def load_for_approval(ctx: Ctx, indent_id: UUID) -> DocInfo | None:
     head = await one(
-        ctx, "SELECT indent_no, indent_type, status, department_id FROM erp.indent "
+        ctx, "SELECT indent_no, indent_type, status, department_id, unit_id FROM erp.indent "
         "WHERE indent_id = :id", {"id": indent_id},
     )
     if head is None:
@@ -348,7 +348,7 @@ async def load_for_approval(ctx: Ctx, indent_id: UUID) -> DocInfo | None:
         amount = total["t"] if total else None
     return DocInfo(
         title=f"Indent {head['indent_no']} ({str(head['indent_type']).lower()})",
-        amount=amount, department_id=head["department_id"],
+        amount=amount, department_id=head["department_id"], unit_id=head["unit_id"],
         submittable=head["status"] == "PENDING_APPROVAL",
         reason=f"The indent is {str(head['status']).lower().replace('_', ' ')}",
     )

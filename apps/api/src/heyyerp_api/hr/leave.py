@@ -249,7 +249,8 @@ async def apply(body: LeaveIn, ctx: Ctx = Depends(apply_leave)) -> LeaveOut:
 async def load_for_approval(ctx: Ctx, request_id: UUID) -> DocInfo | None:
     row = await one(
         ctx, "SELECT l.status, l.start_date, l.end_date, l.requested_days, t.code, e.full_name, "
-        "e.department_id FROM erp.leave_request l JOIN erp.employee e ON e.employee_id = "
+        "e.department_id, e.unit_id FROM erp.leave_request l JOIN erp.employee e "
+        "ON e.employee_id = "
         "l.employee_id JOIN erp.leave_type t ON t.leave_type_id = l.leave_type_id WHERE "
         "l.leave_request_id = :id", {"id": request_id})
     if row is None:
@@ -257,7 +258,7 @@ async def load_for_approval(ctx: Ctx, request_id: UUID) -> DocInfo | None:
     return DocInfo(
         title=f"{row['code']} leave, {row['full_name']}: {row['requested_days']} day(s) "
               f"{row['start_date']} to {row['end_date']}",
-        amount=None, department_id=row["department_id"],
+        amount=None, department_id=row["department_id"], unit_id=row["unit_id"],
         submittable=row["status"] == "PENDING_APPROVAL",
         reason=f"The leave request is {str(row['status']).lower().replace('_', ' ')}")
 
