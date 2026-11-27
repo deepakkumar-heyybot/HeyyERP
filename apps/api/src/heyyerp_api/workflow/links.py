@@ -22,7 +22,7 @@ from sqlalchemy import text
 from heyyerp_api.business_rules import service as rules
 from heyyerp_api.config import get_settings
 from heyyerp_api.masters.common import Ctx, one
-from heyyerp_api.security import MFA_REQUIRED_ROLES, Principal, fetch_profile
+from heyyerp_api.security import Principal, fetch_profile, needs_mfa
 from heyyerp_api.workflow import engine
 
 
@@ -42,12 +42,14 @@ async def issue(ctx: Ctx, approval_id: UUID, step: int, user_id: UUID) -> str | 
         return None
     row = await one(
         ctx, "SELECT i.status, i.current_step, i.route_snapshot, (i.route_snapshot->>'amount')::"
-        "numeric AS amount, r.code AS role FROM erp.approval_instance i, erp.app_user u JOIN "
+        "numeric AS amount, r.code AS role, ARRAY(SELECT p.code FROM erp.role_permission rp JOIN "
+        "erp.permission p ON p.permission_id = rp.permission_id WHERE rp.role_id = r.role_id) "
+        "AS permissions FROM erp.approval_instance i, erp.app_user u JOIN "
         "erp.role r ON r.role_id = u.role_id WHERE i.approval_id = :a AND u.user_id = :u AND "
         "u.status = 'ACTIVE'", {"a": approval_id, "u": user_id})
     if row is None or row["status"] != "PENDING" or row["current_step"] != step:
         return None
-    if row["role"] in MFA_REQUIRED_ROLES or not engine.holds_step(
+    if needs_mfa(row["role"], row["permissions"]) or not engine.holds_step(
             row["route_snapshot"]["steps"][step - 1], user_id, row["role"]):
         return None
     cap = Decimal(str(await rules.get_value(ctx, "approvalLinkMaxAmount")))

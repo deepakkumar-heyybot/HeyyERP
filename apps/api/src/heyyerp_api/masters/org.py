@@ -204,7 +204,8 @@ DEPT_COLS = (
 async def head_role_id(ctx: Ctx, code: str | None) -> UUID | None:
     if code is None:
         return None
-    role = await one(ctx, "SELECT role_id FROM erp.role WHERE code = :c", {"c": code.upper()})
+    role = await one(ctx, "SELECT role_id FROM erp.role "
+                     "WHERE code = :c AND active", {"c": code.upper()})
     if role is None:
         raise HTTPException(422, f"Unknown role {code}")
     return role["role_id"]  # type: ignore[no-any-return]

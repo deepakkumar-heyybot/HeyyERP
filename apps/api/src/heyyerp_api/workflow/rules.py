@@ -104,7 +104,7 @@ async def write_steps(ctx: Ctx, rule_id: UUID, steps: list[StepIn]) -> None:
     for seq, step in enumerate(steps, start=1):
         role_id = None
         if step.kind == "ROLE":
-            role = await one(ctx, "SELECT role_id FROM erp.role WHERE code = :c",
+            role = await one(ctx, "SELECT role_id FROM erp.role WHERE code = :c AND active",
                              {"c": (step.role_code or "").upper()})
             if role is None:
                 raise HTTPException(422, f"Unknown role {step.role_code}")

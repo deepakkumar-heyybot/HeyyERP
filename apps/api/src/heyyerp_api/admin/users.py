@@ -1,4 +1,4 @@
-"""Administration: ERP users (profiles) and the read-only role catalog. Needs the admin permission.
+"""Administration: ERP users (profiles). Needs the admin permission. Roles are in `roles.py`.
 
 A person first signs up and joins the V-Rub organization through Better Auth; an administrator
 then gives that account an ERP profile here: one role, an optional department, and a plant scope.
@@ -30,32 +30,6 @@ from heyyerp_api.masters.common import (
 router = APIRouter(prefix="/admin", tags=["administration"])
 manage = requires("admin")
 UserStatus = Literal["ACTIVE", "DEACTIVATED", "LOCKED"]
-
-
-class RoleOut(BaseModel):
-    role_id: UUID
-    code: str
-    name: str
-    is_system: bool
-    permissions: list[str]
-    modules: list[str]
-
-
-@router.get("/roles", response_model=list[RoleOut])
-async def list_roles(ctx: Ctx = Depends(manage)) -> list[RoleOut]:
-    roles = await rows(ctx, "SELECT role_id, code, name, is_system FROM erp.role ORDER BY code")
-    perms = await rows(
-        ctx, "SELECT rp.role_id, p.code FROM erp.role_permission rp "
-        "JOIN erp.permission p ON p.permission_id = rp.permission_id ORDER BY p.code")
-    mods = await rows(ctx, "SELECT role_id, module_code FROM erp.role_module ORDER BY module_code")
-    return [
-        RoleOut(
-            **r,
-            permissions=[p["code"] for p in perms if p["role_id"] == r["role_id"]],
-            modules=[m["module_code"] for m in mods if m["role_id"] == r["role_id"]],
-        )
-        for r in roles
-    ]
 
 
 class UserIn(Strict):
@@ -195,14 +169,14 @@ async def create_user(body: UserIn, ctx: Ctx = Depends(manage)) -> UserOut:
             ctx,
             "INSERT INTO erp.app_user(tenant_id, auth_subject, role_id, department_id, "
             "display_name, email, phone) SELECT erp.current_tenant_id(), :sub, role_id, "
-            ":department_id, :name, :email, :phone FROM erp.role WHERE code = :role "
+            ":department_id, :name, :email, :phone FROM erp.role WHERE code = :role AND active "
             "RETURNING user_id",
             {"sub": account["id"], "department_id": body.department_id,
              "name": body.display_name or account["name"], "email": account["email"],
              "phone": body.phone, "role": body.role_code.upper()},
         )
     if created is None:
-        raise HTTPException(422, f"Unknown role {body.role_code}")
+        raise HTTPException(422, f"Unknown or retired role {body.role_code}")
     await replace_scope(ctx, created["user_id"], [] if body.all_plants else body.unit_ids)
     await audit(ctx, "user.create", "app_user", created["user_id"],
                 {"role": body.role_code.upper(), "all_plants": body.all_plants,
@@ -219,11 +193,12 @@ async def update_user(user_id: UUID, body: UserPatch, ctx: Ctx = Depends(manage)
         raise not_found("User")
     changes = body.model_dump(exclude_unset=True)
     new_role = (body.role_code or current["role"]).upper()
-    if "role_code" in changes and not await one(
-        ctx, "SELECT 1 AS x FROM erp.role WHERE code = :r", {"r": new_role}
-    ):
-        raise HTTPException(422, f"Unknown role {body.role_code}")
     new_status = body.status or current["status"]
+    reviving = new_status == "ACTIVE" and current["status"] != "ACTIVE"
+    if ("role_code" in changes or reviving) and not await one(
+        ctx, "SELECT 1 AS x FROM erp.role WHERE code = :r AND active", {"r": new_role}
+    ):
+        raise HTTPException(422, f"Unknown or retired role {new_role}")
     losing_admin = current["role"] == "ADMIN" and current["status"] == "ACTIVE" and (
         new_role != "ADMIN" or new_status != "ACTIVE")
     if losing_admin and (

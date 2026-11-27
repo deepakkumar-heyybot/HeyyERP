@@ -9,7 +9,7 @@ single document a frontend developer needs to start building screens against the
 |---|---|
 | Backend built | Phases 0 to 11 and most of Phase 12: sign-in security, organization and master data, approvals (with delegation and links), product engineering, procurement, inventory, manufacturing, quality, sales and dispatch, finance (accounts, bills, payments, receivables, GST, TDS, costing, fixed assets, consolidation), maintenance, HR, kaizen, reports, notifications, e-invoice and e-way bill, invoice printing |
 | Not built yet | Payroll and recruitment (BRD phase 2); mailbox watcher, barcode labels, AI copilot and OCR (section 11) |
-| API size | 423 endpoints under `/api/v1`, all documented live at `<API URL>/api/v1/docs` (Swagger) |
+| API size | 428 endpoints under `/api/v1`, all documented live at `<API URL>/api/v1/docs` (Swagger) |
 | Database | PostgreSQL, 36 migrations (`0001` to `0036`), row-level security on every tenant table |
 | Tests | 514 automated tests; regression guards fail if an endpoint or permission changes by accident |
 | Web app | `apps/web` has only the sign-in, sign-up, password reset and 2FA screens. Everything else is yours to build. A short hand-over with the build order is in `docs/FRONTEND_HANDOVER.md` |
@@ -473,6 +473,22 @@ Planners get an in-app notification "Shift A of <date> has no production entry" 
 screen needed beyond the notification inbox; the older `GET /manufacturing/shift-entries/missing` still lists
 them on demand.
 
+### 8.23 Roles and permissions (`/admin/roles`, needs `admin`)
+This is the data for the "Users & roles" and "Role access" screens. `GET /admin/roles` lists every role
+with `permissions`, `modules`, `user_count`, `active`, `is_system`, `editable` and `mfa_required`; `GET
+/admin/permissions` lists what can be ticked (`code`, `description`, `grantable`: show the others greyed
+out) and `GET /admin/modules` the menu modules. `POST /admin/roles` `{code, name, clone_from,
+permissions?, modules?}` makes a custom role as a copy (`code`: capitals, digits and `_`); `PATCH
+/admin/roles/{id}` `{name?, permissions?, modules?, active?}` changes it. `permissions` and `modules`
+**replace** the whole list, so send every ticked one. The change applies on the users' next request, so
+reload `/me` after changing your own view. Refusals: the `ADMIN` role cannot be edited (409); `admin` and
+`approval.override` cannot be given to another role (422); a standard role cannot be retired, and a role
+used by a user, approval rule, department head or pending approval cannot be retired (409, the message
+says what uses it). A role with `fin.pay`, `fin.bill` or `fin.voucher` requires the second factor
+(`mfa_required`): use the flag from the API, not a fixed list of role names. A permission belongs to a
+role, not to one person; to give someone different rights, make a custom role. A copy of a role does not
+approve for its source until an approval rule names it.
+
 ## 9. Every endpoint
 
 Generated from the code (`python apps/api/scripts/endpoint_inventory.py`). "Needs" is the permission
@@ -488,7 +504,12 @@ or module the caller must have; "signed in" means any signed-in person with an E
 | PUT | `/api/v1/admin/approval-rules/{rule_id}` | `admin` |
 | POST | `/api/v1/admin/approval-rules/{rule_id}/retire` | `admin` |
 | GET | `/api/v1/admin/audit-log` | `admin` |
+| GET | `/api/v1/admin/modules` | `admin` |
+| GET | `/api/v1/admin/permissions` | `admin` |
 | GET | `/api/v1/admin/roles` | `admin` |
+| POST | `/api/v1/admin/roles` | `admin` |
+| GET | `/api/v1/admin/roles/{role_id}` | `admin` |
+| PATCH | `/api/v1/admin/roles/{role_id}` | `admin` |
 | GET | `/api/v1/admin/users` | `admin` |
 | POST | `/api/v1/admin/users` | `admin` |
 | GET | `/api/v1/admin/users/{user_id}` | `admin` |

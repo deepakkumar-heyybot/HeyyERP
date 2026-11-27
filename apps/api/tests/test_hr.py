@@ -175,7 +175,7 @@ def test_leave_is_held_then_used_on_approval_and_given_back_when_rejected_or_can
     held = balance(me, "CL", year)
     assert Decimal(held["pending_days"]) == 2 and Decimal(held["available_days"]) == 5
     assert me.post(f"{HR}/leaves", json=leave_body(w, "CL", start)).status_code == 409  # overlap
-    big = me.post(f"{HR}/leaves", json=leave_body(w, "CL", workday(5), workday(5, 5)))
+    big = me.post(f"{HR}/leaves", json=leave_body(w, "CL", workday(3), workday(3, 8)))
     assert big.status_code == 409 and "available" in big.json()["detail"]
     approved = decide(make_client, leave["approval_id"], "PLANT_HEAD")
     assert approved.status_code == 200, approved.text

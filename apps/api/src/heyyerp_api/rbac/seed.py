@@ -2,7 +2,8 @@
 
 Synchronous psycopg on purpose: it runs from the CLI and from tests as the schema owner, never
 inside the API. Everything is additive and idempotent, so it is safe to run again after the
-catalog grows, and it never removes what an administrator changed.
+catalog grows. A role an administrator has changed is left exactly as it is: nothing removed is
+given back, and a permission added to the catalog later has to be ticked for it by hand.
 """
 
 from typing import Any
@@ -41,6 +42,11 @@ def seed_roles(conn: psycopg.Connection[Any], tenant_id: UUID | str) -> dict[str
         ).fetchone()
         assert row is not None
         role_ids[code] = row[0]
+        if conn.execute(
+            "SELECT 1 FROM erp.audit_log WHERE tenant_id = %s AND action = 'role.update' "
+            "AND entity_id = %s", (tenant_id, str(row[0])),
+        ).fetchone():
+            continue
         conn.execute(
             "INSERT INTO erp.role_permission(tenant_id, role_id, permission_id) "
             "SELECT %s, %s, permission_id FROM erp.permission WHERE code = ANY(%s) "

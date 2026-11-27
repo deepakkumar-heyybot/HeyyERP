@@ -59,13 +59,16 @@ ALL_MODULES = [
 
 EVERYTHING = "*"
 
+# Only ADMIN may ever hold these (BRD section 3): they would let a role raise its own power.
+ADMIN_ONLY = frozenset({"admin", "approval.override"})
+
 # role code -> (display name, modules or "*", permissions or "*", "*" minus "admin" for MD)
 ROLES: dict[str, dict[str, Any]] = {
     "ADMIN": {"name": "System admin", "modules": EVERYTHING, "permissions": EVERYTHING},
     "MD": {"name": "Managing Director", "modules": EVERYTHING,
            "permissions": EVERYTHING,
            # BRD: the MD cannot change admin settings, and only ADMIN overrides an approval step
-           "except": {"admin", "approval.override"}},
+           "except": ADMIN_ONLY},
     "PLANT_HEAD": {
         "name": "Plant Head",
         "modules": ["home", "approvals", "ai", "routes", "sales", "procurement", "inventory",

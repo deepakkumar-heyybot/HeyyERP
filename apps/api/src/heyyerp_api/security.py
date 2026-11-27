@@ -7,6 +7,7 @@ Only then is request.state.tenant_id set for get_tenant_session. The tenant is n
 the client, and permissions come from the database, never from the browser.
 """
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
@@ -21,6 +22,12 @@ from heyyerp_api.db import get_session
 
 # BRD section 9.4. Keep in sync with MFA_REQUIRED_ROLES in src/auth-contract.ts.
 MFA_REQUIRED_ROLES = frozenset({"ADMIN", "MD", "ACCOUNTS"})
+# Roles are editable, so the money rights bring the second factor with them whatever the role is.
+MFA_PERMISSIONS = frozenset({"fin.voucher", "fin.bill", "fin.pay"})
+
+
+def needs_mfa(role: str, permissions: Iterable[str]) -> bool:
+    return role in MFA_REQUIRED_ROLES or not MFA_PERMISSIONS.isdisjoint(permissions)
 
 
 @dataclass(frozen=True)
@@ -51,7 +58,7 @@ class Principal:
 
     @property
     def mfa_required(self) -> bool:
-        return self.profile.role in MFA_REQUIRED_ROLES
+        return needs_mfa(self.profile.role, self.profile.permissions)
 
     def may_see_unit(self, unit_id: UUID | None) -> bool:
         scope = self.profile.unit_ids
