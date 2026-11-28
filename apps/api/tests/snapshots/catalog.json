@@ -551,6 +551,41 @@
    "default": "PRO_RATA_DAYS",
    "rule": "DEFAULT"
   },
+  "mrpHorizonDays": {
+   "kind": "int",
+   "default": 30,
+   "rule": "DEFAULT"
+  },
+  "mrpSafetyStock": {
+   "kind": "bool",
+   "default": true,
+   "rule": "DEFAULT"
+  },
+  "ratingWindowDays": {
+   "kind": "int",
+   "default": 365,
+   "rule": "DEFAULT"
+  },
+  "ratingGraceDays": {
+   "kind": "int",
+   "default": 0,
+   "rule": "DEFAULT"
+  },
+  "ratingQualityWeight": {
+   "kind": "int",
+   "default": 40,
+   "rule": "DEFAULT"
+  },
+  "ratingDeliveryWeight": {
+   "kind": "int",
+   "default": 40,
+   "rule": "DEFAULT"
+  },
+  "ratingPriceWeight": {
+   "kind": "int",
+   "default": 20,
+   "rule": "DEFAULT"
+  },
   "labelWidthMm": {
    "kind": "int",
    "default": 100,

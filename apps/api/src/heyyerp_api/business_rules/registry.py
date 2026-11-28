@@ -86,6 +86,20 @@ SETTINGS: tuple[SettingDef, ...] = (
                "the day it is put to use (PRO_RATA_DAYS), the whole month it was put to use "
                "(FULL_MONTH) or the month after (NEXT_MONTH)", "DEFAULT",
                options=("PRO_RATA_DAYS", "FULL_MONTH", "NEXT_MONTH")),
+    SettingDef("mrpHorizonDays", "int", 30, "Material planning looks this many days ahead",
+               "DEFAULT", minimum=1, maximum=365),
+    SettingDef("mrpSafetyStock", "bool", True, "Material planning keeps each item's reorder level "
+               "as safety stock", "DEFAULT"),
+    SettingDef("ratingWindowDays", "int", 365, "Vendor rating looks at orders of this many days",
+               "DEFAULT", minimum=30, maximum=1830),
+    SettingDef("ratingGraceDays", "int", 0, "Days after the due date a delivery still counts as "
+               "on time", "DEFAULT", minimum=0, maximum=30),
+    SettingDef("ratingQualityWeight", "int", 40, "Weight of quality in the vendor score",
+               "DEFAULT", minimum=0, maximum=100),
+    SettingDef("ratingDeliveryWeight", "int", 40, "Weight of on-time delivery in the vendor score",
+               "DEFAULT", minimum=0, maximum=100),
+    SettingDef("ratingPriceWeight", "int", 20, "Weight of price in the vendor score", "DEFAULT",
+               minimum=0, maximum=100),
     SettingDef("labelWidthMm", "int", 100, "Barcode label width in millimetres", "DEFAULT",
                minimum=50, maximum=150),
     SettingDef("labelHeightMm", "int", 50, "Barcode label height in millimetres", "DEFAULT",
