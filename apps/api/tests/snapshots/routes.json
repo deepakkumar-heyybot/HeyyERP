@@ -145,6 +145,7 @@
  "GET /api/v1/procurement/cash-purchases/{purchase_id}",
  "GET /api/v1/procurement/indents",
  "GET /api/v1/procurement/indents/{indent_id}",
+ "GET /api/v1/procurement/late-supplies",
  "GET /api/v1/procurement/purchase-orders",
  "GET /api/v1/procurement/purchase-orders/late-lines",
  "GET /api/v1/procurement/purchase-orders/{po_id}",

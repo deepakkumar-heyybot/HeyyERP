@@ -175,3 +175,65 @@ async def vendor_ratings(
             msme_open_amount=owed["open"] if owed else Decimal(0),
             msme_overdue_amount=owed["late"] if owed else Decimal(0)))
     return sorted(out, key=lambda r: (r.score is None, -(r.score or 0), r.vendor_code))
+
+
+# ------------------------------------------------------------------ chasing late suppliers
+class LateLine(BaseModel):
+    po_no: str
+    item_code: str
+    item_name: str
+    uom: str
+    due_date: date
+    pending_qty: Decimal
+    days_late: int
+
+
+class LateVendor(BaseModel):
+    vendor_id: UUID
+    vendor_code: str
+    vendor_name: str
+    oldest_days_late: int
+    lines: list[LateLine]
+    draft_message: str  # for a person to read, change and send; nothing is sent from here
+
+
+@router.get("/late-supplies", response_model=list[LateVendor])
+async def late_supplies(
+    unit_id: UUID | None = None, min_days_late: int = Query(1, ge=1, le=365),
+    ctx: Ctx = Depends(read),
+) -> list[LateVendor]:
+    """Scheduled quantities on open orders that are overdue, by vendor, worst first, each with a
+    reminder drafted from the figures (BRD FR-AI-02, late-supplier chase)."""
+    clause, params = scope_clause(ctx, "p.unit_id")
+    extra = f" AND {clause}" if clause else ""
+    if unit_id is not None:
+        extra += " AND p.unit_id = :unit"
+        params["unit"] = unit_id
+    found = await rows(
+        ctx, "SELECT p.vendor_id, v.code AS vendor_code, v.name AS vendor_name, p.po_no, i.code "
+        "AS item_code, i.name AS item_name, m.code AS uom, s.due_date, s.scheduled_qty - "
+        "s.received_qty AS pending_qty, current_date - s.due_date AS days_late FROM "
+        "erp.po_schedule s JOIN erp.po_line l ON l.po_line_id = s.po_line_id JOIN "
+        "erp.purchase_order p ON p.po_id = l.po_id JOIN erp.vendor v ON v.vendor_id = "
+        "p.vendor_id JOIN erp.item i ON i.item_id = l.item_id JOIN erp.uom m ON m.uom_id = "
+        "i.uom_id WHERE p.status IN ('OPEN', 'PARTIALLY_RECEIVED') AND s.scheduled_qty > "
+        f"s.received_qty AND current_date - s.due_date >= :late{extra} "
+        "ORDER BY s.due_date, p.po_no, i.code", {**params, "late": min_days_late})
+    by_vendor: dict[UUID, list[dict[str, Any]]] = defaultdict(list)
+    for row in found:  # oldest first, so vendors come out worst first
+        by_vendor[row["vendor_id"]].append(row)
+    out = []
+    for vendor, mine in by_vendor.items():
+        listed = [
+            f"- {r['po_no']}: {r['item_code']} {r['item_name']}, {r['pending_qty']:f} {r['uom']} "
+            f"due on {r['due_date']:%d-%m-%Y} ({r['days_late']} days ago)" for r in mine]
+        message = [f"Dear {mine[0]['vendor_name']},", "", "The following supplies are overdue:",
+                   *listed, "", "Please tell us the date by which each will reach us.", "",
+                   "Regards"]
+        out.append(LateVendor(
+            vendor_id=vendor, vendor_code=mine[0]["vendor_code"],
+            vendor_name=mine[0]["vendor_name"], oldest_days_late=mine[0]["days_late"],
+            lines=[LateLine(**{k: r[k] for k in LateLine.model_fields}) for r in mine],
+            draft_message=chr(10).join(message)))
+    return out
+

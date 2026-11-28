@@ -169,6 +169,28 @@ def test_a_made_item_without_a_bill_is_flagged_and_other_plants_are_refused(
                                         ).status_code == 403
 
 
+# ------------------------------------------------------------------ late suppliers
+def test_overdue_supplies_are_listed_by_vendor_with_a_reminder_to_send(make_client, api_database):
+    w = supplied(make_client, api_database, due_in=-4, accept="100")  # all of it arrived
+    short = world(make_client, qty="200", price="20")
+    receive(make_client, short, "50")
+    sql(api_database, "update erp.po_schedule set due_date = current_date - 6 where po_line_id "
+        "= %s returning 1", short["po"]["lines"][0]["po_line_id"])
+    got = Fresh(make_client, "PURCHASE").get("/api/v1/procurement/late-supplies")
+    assert got.status_code == 200, got.text
+    found = {v["vendor_id"]: v for v in got.json()}
+    assert w["vendor"]["vendor_id"] not in found
+    late = found[short["vendor"]["vendor_id"]]
+    (line,) = late["lines"]
+    assert Decimal(line["pending_qty"]) == 150 and line["days_late"] == 6
+    assert line["po_no"] in late["draft_message"] and "150" in late["draft_message"]
+    assert short["item"]["code"] in late["draft_message"]
+    calm = Fresh(make_client, "PURCHASE").get(
+        "/api/v1/procurement/late-supplies?min_days_late=10").json()
+    assert short["vendor"]["vendor_id"] not in [v["vendor_id"] for v in calm]
+    assert Fresh(make_client, "HR").get("/api/v1/procurement/late-supplies").status_code == 403
+
+
 # ------------------------------------------------------------------ vendor rating
 def supplied(make_client, api_database, price="50", due_in=10, accept="90"):
     w = world(make_client, qty="100", price=price)
