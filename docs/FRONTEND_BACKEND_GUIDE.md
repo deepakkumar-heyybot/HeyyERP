@@ -9,7 +9,7 @@ single document a frontend developer needs to start building screens against the
 |---|---|
 | Backend built | Phases 0 to 11 and most of Phase 12: sign-in security, organization and master data, approvals (with delegation and links), product engineering, procurement, inventory, manufacturing, quality, sales and dispatch, finance (accounts, bills, payments, receivables, GST, TDS, costing, fixed assets, consolidation), maintenance, HR, kaizen, reports, notifications, e-invoice and e-way bill, invoice printing |
 | Not built yet | Payroll and recruitment (BRD phase 2); mailbox watcher, barcode labels, AI copilot and OCR (section 11) |
-| API size | 432 endpoints under `/api/v1`, all documented live at `<API URL>/api/v1/docs` (Swagger) |
+| API size | 437 endpoints under `/api/v1`, all documented live at `<API URL>/api/v1/docs` (Swagger) |
 | Database | PostgreSQL, 36 migrations (`0001` to `0036`), row-level security on every tenant table |
 | Tests | 514 automated tests; regression guards fail if an endpoint or permission changes by accident |
 | Web app | `apps/web` has only the sign-in, sign-up, password reset and 2FA screens. Everything else is yours to build. A short hand-over with the build order is in `docs/FRONTEND_HANDOVER.md` |
@@ -367,7 +367,7 @@ of sales is booked, how transfers between plants are booked, depreciation conven
 - **Mould shots**: `POST /maintenance/moulds/{id}/shots`, or give `mould_id` and `shots` on a shift
   entry. `moulds/{id}/life` shows the life used; `moulds-over-limit` lists worn moulds.
 - **Breakdowns** (`/maintenance/breakdowns`): anyone on the shop floor reports one (BD number); one open
-  ticket per machine; maintenance issues spares (`.../spares`, SPARE items only) and closes it with cause
+  ticket per machine; maintenance issues spares (`.../spares`, SPARE items from a `SPARES` store only) and closes it with cause
   and action. `/maintenance/reliability` gives MTTR and MTBF per machine.
 
 ### 8.13 HR (`hr`)
@@ -522,6 +522,24 @@ before 28 Nov 2026 have no plant on file and show only to all-plant users.
   &format=csv|tally&party_ledgers=true` downloads the plant's posted vouchers (reversals included) as CSV
   or Tally XML; at most one year and 50,000 lines.
 
+### 8.26 Debit notes, asset sale approval, t90 and specific gravity
+**These change screens that already exist:**
+- **Spares on a breakdown:** the store picker must offer only stores with `store_type = "SPARES"`.
+- **Compounds and batch QA:** compounds take `t90_min`, `t90_max`, `sg_min`, `sg_max`;
+  `POST /manufacturing/batches/{id}/qa` takes `t90_minutes` and `specific_gravity`. Show both fields; they
+  are required to pass a batch when the compound has a limit (422 names the value).
+- **Selling an asset** now needs approval: `POST /finance/assets/{id}/sale-approval`
+  `{sale_value, reason}` (`asset.manage`), approvals inbox (document type `asset_sale`, Plant Head then
+  Accounts), then `/dispose` with **the same value**. The asset carries `proposed_sale_value`,
+  `sale_approval_id` and `sale_approval_status`. Sending again after a decision replaces the price. Rule
+  `assetDisposalApproval`: `SALE` (default; scrapping for 0 needs none), `ALL` or `OFF`.
+- **Purchase returns (new):** a rejection at incoming QA fills the receipt's open return.
+  `GET /inventory/purchase-returns` (`vendor_id`, `status`) and `/{id}` (inventory module);
+  `POST /{id}/debit-note` numbers and freezes it (`fin.bill`); `POST /{id}/apply` `{bill_id}` takes it off
+  a booked bill **only if that bill charged for the rejected goods** (otherwise 409: nothing to take off).
+  Status `DRAFT` → `DEBIT_NOTED` → `CLOSED`. The bill's `paid_amount` is what is settled, so it includes
+  applied debit notes (as it already includes TDS). There is no printable debit note yet.
+
 ## 9. Every endpoint
 
 Generated from the code (`python apps/api/scripts/endpoint_inventory.py`). "Needs" is the permission
@@ -640,6 +658,7 @@ or module the caller must have; "signed in" means any signed-in person with an E
 | GET | `/api/v1/finance/assets/{asset_id}` | module `finance` |
 | PATCH | `/api/v1/finance/assets/{asset_id}` | `asset.manage` |
 | POST | `/api/v1/finance/assets/{asset_id}/dispose` | `asset.manage` |
+| POST | `/api/v1/finance/assets/{asset_id}/sale-approval` | `asset.manage` |
 | GET | `/api/v1/finance/bills` | module `finance` |
 | POST | `/api/v1/finance/bills` | `fin.bill` |
 | GET | `/api/v1/finance/bills/{bill_id}` | module `finance` |
@@ -764,6 +783,10 @@ or module the caller must have; "signed in" means any signed-in person with an E
 | POST | `/api/v1/inventory/counts/{count_id}/submit` | `inv.count` |
 | GET | `/api/v1/inventory/expiring` | module `inventory` |
 | POST | `/api/v1/inventory/grn-lines/{grn_line_id}/inspect` | `qa.approve` |
+| GET | `/api/v1/inventory/purchase-returns` | module `inventory` |
+| GET | `/api/v1/inventory/purchase-returns/{return_id}` | module `inventory` |
+| POST | `/api/v1/inventory/purchase-returns/{return_id}/apply` | `fin.bill` |
+| POST | `/api/v1/inventory/purchase-returns/{return_id}/debit-note` | `fin.bill` |
 | GET | `/api/v1/inventory/grns` | module `inventory` |
 | POST | `/api/v1/inventory/grns` | `grn.post` |
 | GET | `/api/v1/inventory/grns/{grn_id}` | module `inventory` |

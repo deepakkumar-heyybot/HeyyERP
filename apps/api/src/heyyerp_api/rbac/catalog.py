@@ -180,6 +180,8 @@ DEFAULT_RULES: list[dict[str, Any]] = [
      "skip_requester_role": False, "steps": ["ACCOUNTS"]},
     {"name": "R-SCRAP", "document_type": "scrap", "priority": 10, "sla_hours": 48,
      "steps": ["PLANT_HEAD", "ACCOUNTS"]},
+    {"name": "R-ASSET", "document_type": "asset_sale", "priority": 10, "sla_hours": 48,
+     "steps": ["PLANT_HEAD", "ACCOUNTS"]},
     {"name": "R-COUNT", "document_type": "count", "priority": 10, "sla_hours": 48,
      "steps": ["PLANT_HEAD", "ACCOUNTS"]},
     {"name": "R-LEAVE", "document_type": "leave", "priority": 10, "sla_hours": 24,

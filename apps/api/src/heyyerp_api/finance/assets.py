@@ -50,6 +50,8 @@ from heyyerp_api.masters.common import (
     rows,
     scope_clause,
 )
+from heyyerp_api.workflow import engine
+from heyyerp_api.workflow.registry import DocInfo, DocumentType, register
 
 router = APIRouter(prefix="/finance", tags=["finance"])
 manage = requires("asset.manage")
@@ -98,6 +100,11 @@ class DisposeIn(Strict):
     disposal_value: Decimal = Field(default=ZERO, ge=0, max_digits=18, decimal_places=2)
 
 
+class SaleIn(Strict):
+    sale_value: Decimal = Field(ge=0, max_digits=18, decimal_places=2)
+    reason: str = Field(min_length=3, max_length=300)
+
+
 class RunIn(Strict):
     unit_id: UUID
     month: date  # any day of the month
@@ -121,6 +128,9 @@ class AssetOut(BaseModel):
     status: str
     disposed_on: date | None
     disposal_value: Decimal | None
+    proposed_sale_value: Decimal | None
+    sale_approval_id: UUID | None
+    sale_approval_status: str | None
     accumulated_depreciation: Decimal  # Companies Act book, posted runs only
     book_value: Decimal
     tax_accumulated: Decimal  # Income-tax book
@@ -130,7 +140,11 @@ class AssetOut(BaseModel):
 ASSET_SQL = (
     "SELECT a.asset_id, a.unit_id, a.asset_code, a.description, a.category, a.acquisition_date, "
     "a.acquisition_cost, a.salvage_value, a.useful_life_months, a.method, a.wdv_rate, a.it_rate, "
-    "a.machine_id, a.status, a.disposed_on, a.disposal_value, COALESCE((SELECT sum(l.depreciation_"
+    "a.machine_id, a.status, a.disposed_on, a.disposal_value, a.proposed_sale_value, "
+    "(SELECT i.approval_id FROM erp.approval_instance i WHERE i.document_type = 'asset_sale' "
+    "AND i.document_id = a.asset_id AND i.is_current) AS sale_approval_id, (SELECT i.status "
+    "FROM erp.approval_instance i WHERE i.document_type = 'asset_sale' AND i.document_id = "
+    "a.asset_id AND i.is_current) AS sale_approval_status, COALESCE((SELECT sum(l.depreciation_"
     "amount) FROM erp.depreciation_line l JOIN erp.depreciation_run r ON r.depreciation_run_id = "
     "l.depreciation_run_id WHERE l.asset_id = a.asset_id AND r.status = 'POSTED' AND r.books = "
     "'COMPANIES_ACT'), 0) AS accumulated_depreciation, COALESCE((SELECT sum(l.depreciation_amount) "
@@ -327,6 +341,43 @@ async def book_disposal(
     return journal_id, extra
 
 
+async def ensure_approved(ctx: Ctx, asset: AssetOut, value: Decimal) -> None:
+    needed = await rules.get_value(ctx, "assetDisposalApproval")
+    if needed == "OFF" or (needed == "SALE" and value == 0):
+        return
+    if asset.sale_approval_status != "APPROVED":
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            "This disposal needs approval first: send it for sale approval")
+    if value != asset.proposed_sale_value:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"The approval is for {asset.proposed_sale_value}; send the new value for approval")
+
+
+@router.post("/assets/{asset_id}/sale-approval", response_model=AssetOut)
+async def request_sale_approval(
+    asset_id: UUID, body: SaleIn, ctx: Ctx = Depends(manage)
+) -> AssetOut:
+    """Send the price an old asset is to be sold (or written off) for to its approvers (BRD
+    FR-SAL-08). After a decision, a different price is sent again."""
+    await rows(ctx, "SELECT asset_id FROM erp.fixed_asset WHERE asset_id = :id FOR UPDATE",
+               {"id": asset_id})
+    asset = await load(ctx, asset_id)
+    if asset.status != "ACTIVE":
+        raise HTTPException(status.HTTP_409_CONFLICT, "The asset is already disposed")
+    if asset.sale_approval_status == "PENDING":
+        raise HTTPException(status.HTTP_409_CONFLICT, "A sale of this asset awaits approval")
+    if asset.sale_approval_status == "APPROVED":  # the earlier approval stays as history
+        await rows(ctx, "UPDATE erp.approval_instance SET is_current = false WHERE approval_id = "
+                   ":id RETURNING approval_id", {"id": asset.sale_approval_id})
+    await rows(ctx, "UPDATE erp.fixed_asset SET proposed_sale_value = :v WHERE asset_id = :id "
+               "RETURNING asset_id", {"v": body.sale_value, "id": asset_id})
+    await audit(ctx, "asset.sale_request", "fixed_asset", asset_id,
+                {"sale_value": body.sale_value, "reason": body.reason})
+    await engine.submit(ctx, "asset_sale", asset_id)
+    return await load(ctx, asset_id)
+
+
 @router.post("/assets/{asset_id}/dispose", response_model=AssetOut)
 async def dispose(asset_id: UUID, body: DisposeIn, ctx: Ctx = Depends(manage)) -> AssetOut:
     """Sold or scrapped: depreciation stops from this date. In a plant with a chart the disposal is
@@ -347,6 +398,7 @@ async def dispose(asset_id: UUID, body: DisposeIn, ctx: Ctx = Depends(manage)) -
             last_month.year, last_month.month, monthrange(last_month.year, last_month.month)[1]):
         raise HTTPException(status.HTTP_409_CONFLICT,
                             "Depreciation has been run beyond that date; cancel those runs first")
+    await ensure_approved(ctx, asset, body.disposal_value)
     journal_id, extra = await book_disposal(ctx, asset, body)
     await rows(ctx, "UPDATE erp.fixed_asset SET status = 'DISPOSED', disposed_on = :d, "
                "disposal_value = :v, disposal_journal_id = :j, disposal_depreciation = :x "
@@ -567,3 +619,25 @@ async def list_runs(
 @router.get("/depreciation-runs/{run_id}", response_model=RunOut)
 async def get_run(run_id: UUID, ctx: Ctx = Depends(read)) -> RunOut:
     return await load_run(ctx, run_id)
+
+
+# ------------------------------------------------------------------ approval adapter
+async def load_for_approval(ctx: Ctx, asset_id: UUID) -> DocInfo | None:
+    head = await one(
+        ctx, "SELECT asset_code, description, unit_id, status, proposed_sale_value FROM "
+        "erp.fixed_asset WHERE asset_id = :id", {"id": asset_id})
+    if head is None:
+        return None
+    value = head["proposed_sale_value"]
+    return DocInfo(
+        title=f"Sale of asset {head['asset_code']} ({head['description']})", amount=value,
+        unit_id=head["unit_id"], department_id=None,
+        submittable=head["status"] == "ACTIVE" and value is not None,
+        reason="Send an active asset with its sale value from the asset register")
+
+
+async def finalize_sale(ctx: Ctx, asset_id: UUID, approved: bool) -> None:
+    """Nothing to change: disposing of the asset looks at the approval's status."""
+
+
+register(DocumentType("asset_sale", "asset.manage", load_for_approval, finalize_sale))

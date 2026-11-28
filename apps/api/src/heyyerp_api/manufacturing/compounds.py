@@ -40,12 +40,20 @@ class RecipeIn(Strict):
     phr: Decimal = Field(gt=0, le=Decimal(10_000), max_digits=18, decimal_places=6)
 
 
+Cure = Field(default=None, gt=0, le=10_000, max_digits=8, decimal_places=2)  # t90, minutes
+Gravity = Field(default=None, gt=0, le=100, max_digits=6, decimal_places=3)
+
+
 class CompoundBase(Strict):
     name: str = Field(min_length=2, max_length=200)
     maturation_min_hours: Decimal = Hours
     maximum_age_hours: Decimal = Hours
     hardness_min: Decimal | None = Shore
     hardness_max: Decimal | None = Shore
+    t90_min: Decimal | None = Cure
+    t90_max: Decimal | None = Cure
+    sg_min: Decimal | None = Gravity
+    sg_max: Decimal | None = Gravity
     output_item_id: UUID | None = None
 
     @model_validator(mode="after")
@@ -55,6 +63,10 @@ class CompoundBase(Strict):
         if (self.hardness_min is not None and self.hardness_max is not None
                 and self.hardness_max < self.hardness_min):
             raise ValueError("The hardness maximum is below the minimum")
+        for name, low, high in (("t90", self.t90_min, self.t90_max),
+                                ("specific gravity", self.sg_min, self.sg_max)):
+            if low is not None and high is not None and high < low:
+                raise ValueError(f"The {name} maximum is below the minimum")
         return self
 
 
@@ -72,6 +84,10 @@ class CompoundPatch(Strict):
                                               decimal_places=2)
     hardness_min: Decimal | None = Shore
     hardness_max: Decimal | None = Shore
+    t90_min: Decimal | None = Cure
+    t90_max: Decimal | None = Cure
+    sg_min: Decimal | None = Gravity
+    sg_max: Decimal | None = Gravity
     output_item_id: UUID | None = None
     active: bool | None = None
     recipe: list[RecipeIn] | None = Field(default=None, max_length=60)
@@ -95,13 +111,17 @@ class CompoundOut(BaseModel):
     maximum_age_hours: Decimal
     hardness_min: Decimal | None
     hardness_max: Decimal | None
+    t90_min: Decimal | None
+    t90_max: Decimal | None
+    sg_min: Decimal | None
+    sg_max: Decimal | None
     output_item_id: UUID | None
     active: bool
     recipe: list[RecipeLine]
 
 
 COLS = ("compound_id, code, name, lane, maturation_min_hours, maximum_age_hours, hardness_min, "
-        "hardness_max, output_item_id, active")
+        "hardness_max, t90_min, t90_max, sg_min, sg_max, output_item_id, active")
 
 
 async def load(ctx: Ctx, compound_id: UUID) -> CompoundOut | None:
@@ -183,12 +203,15 @@ async def create_compound(body: CompoundIn, ctx: Ctx = Depends(manage)) -> Compo
         created = await one(
             ctx,
             "INSERT INTO erp.compound(tenant_id, code, name, lane, maturation_min_hours, "
-            "maximum_age_hours, hardness_min, hardness_max, output_item_id) VALUES "
-            "(erp.current_tenant_id(), :code, :name, :lane, :mn, :mx, :hmin, :hmax, :out) "
+            "maximum_age_hours, hardness_min, hardness_max, t90_min, t90_max, sg_min, sg_max, "
+            "output_item_id) VALUES (erp.current_tenant_id(), :code, :name, :lane, :mn, :mx, "
+            ":hmin, :hmax, :tmin, :tmax, :gmin, :gmax, :out) "
             "RETURNING compound_id",
             {"code": body.code.upper(), "name": body.name, "lane": body.lane,
              "mn": body.maturation_min_hours, "mx": body.maximum_age_hours,
-             "hmin": body.hardness_min, "hmax": body.hardness_max, "out": body.output_item_id})
+             "hmin": body.hardness_min, "hmax": body.hardness_max, "out": body.output_item_id,
+             "tmin": body.t90_min, "tmax": body.t90_max, "gmin": body.sg_min,
+             "gmax": body.sg_max})
     assert created is not None
     await write_recipe(ctx, created["compound_id"], body.recipe)
     await audit(ctx, "compound.create", "compound", created["compound_id"],
@@ -216,7 +239,7 @@ async def update_compound(
     try:
         CompoundBase(**{k: merged[k] for k in CompoundBase.model_fields})  # re-check ranges
     except ValueError as exc:
-        raise HTTPException(422, "The maturation hours or hardness range are not valid") from exc
+        raise HTTPException(422, "The maturation hours or a spec range are not valid") from exc
     if recipe is not None:
         if await count(ctx, "SELECT count(*) FROM erp.compound_batch WHERE compound_id = :id",
                        {"id": compound_id}):
@@ -228,7 +251,9 @@ async def update_compound(
         await rows(
             ctx, "UPDATE erp.compound SET name = :name, maturation_min_hours = "
             ":maturation_min_hours, maximum_age_hours = :maximum_age_hours, hardness_min = "
-            ":hardness_min, hardness_max = :hardness_max, output_item_id = :output_item_id, "
+            ":hardness_min, hardness_max = :hardness_max, t90_min = :t90_min, "
+            "t90_max = :t90_max, sg_min = :sg_min, sg_max = :sg_max, "
+            "output_item_id = :output_item_id, "
             "active = :active WHERE "
             "compound_id = :id RETURNING compound_id", {**merged, "id": compound_id})
     if recipe is not None:

@@ -65,6 +65,12 @@ it cannot read ERP business data or change the schema. `npm run db:migrate` stil
 4. Deploy the new API image (one instance at a time if there are several), then auth and web.
 5. Smoke test (section 8). Watch the logs and the job monitor for 30 minutes.
 
+**Revision `0039` (debit notes, asset sale approval, t90 and specific gravity) needs:** back up;
+`alembic upgrade head`; then `python -m heyyerp_api.cli seed --tenant v-rub-suspensions`, which adds the
+approval rule `R-ASSET` (**without it an asset sale cannot be sent for approval**); then restart the API.
+Apply the migration before running the new code: the compound, batch and asset screens read the new
+columns.
+
 **This release (28 Nov 2026) needs, in this order:** back up; `alembic upgrade head` (revision `0038`, the
 vendor PAN column); in `apps/auth` run `npm install` and **`npm run db:migrate`** (adds the `loginGuard`
 table; **sign-in fails without it**); set `AUTH_INTERNAL_TOKEN` in both services; restart both; then

@@ -153,10 +153,12 @@ async def use_spares(
 ) -> BreakdownOut:
     """Issue spares from stores against the open ticket (SPARE items only)."""
     head = await lock_open(ctx, breakdown_id)
-    store = await one(ctx, "SELECT unit_id FROM erp.store WHERE store_id = :id",
+    store = await one(ctx, "SELECT unit_id, store_type FROM erp.store WHERE store_id = :id",
                       {"id": body.store_id})
     if store is None or store["unit_id"] != head["unit_id"]:
         raise HTTPException(422, "The store must be a store of the machine's plant")
+    if store["store_type"] != "SPARES":
+        raise HTTPException(422, "Spares are issued only from a Spares Store")
     kinds = await rows(ctx, "SELECT item_id, item_type FROM erp.item WHERE item_id = "
                        "ANY(CAST(:ids AS uuid[]))", {"ids": [ln.item_id for ln in body.lines]})
     if len(kinds) != len({ln.item_id for ln in body.lines}) or any(

@@ -15,6 +15,13 @@ pytestmark = pytest.mark.usefixtures("api_database")
 NOBODY = "00000000-0000-4000-8000-000000000000"
 
 
+@pytest.fixture(autouse=True)
+def no_sale_approval(make_client, api_database):
+    """These tests are about depreciation and its books; the approval has its own tests."""
+    with Rules(make_client, assetDisposalApproval="OFF"):
+        yield
+
+
 def first_of(months_back):
     """The first day of the month that many months before this one."""
     y, m = TODAY.year, TODAY.month - months_back

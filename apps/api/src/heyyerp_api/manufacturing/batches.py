@@ -60,6 +60,10 @@ class BatchIn(Strict):
 class QaIn(Strict):
     result: Literal["PASSED", "FAILED"]
     hardness: Decimal | None = Field(default=None, ge=0, le=100, max_digits=8, decimal_places=2)
+    t90_minutes: Decimal | None = Field(default=None, gt=0, le=10_000, max_digits=8,
+                                        decimal_places=2)
+    specific_gravity: Decimal | None = Field(default=None, gt=0, le=100, max_digits=6,
+                                             decimal_places=3)
     note: str | None = Field(default=None, max_length=500)
 
 
@@ -89,6 +93,8 @@ class BatchSummary(BaseModel):
     maximum_age_hours: Decimal
     qa_status: str
     hardness: Decimal | None
+    t90_minutes: Decimal | None
+    specific_gravity: Decimal | None
 
 
 class BatchOut(BatchSummary):
@@ -101,7 +107,10 @@ VIEW = "SELECT {cols} FROM erp.v_compound_batch_status b"
 SUMMARY_COLS = (
     "b.batch_id, b.batch_no, b.unit_id, b.compound_id, b.compound_code, b.compound_name, "
     "b.status, b.total_kg, b.remaining_kg, b.weighed_at, b.mixed_at, b.age_hours, "
-    "b.maturation_min_hours, b.maximum_age_hours, b.qa_status, b.hardness")
+    "b.maturation_min_hours, b.maximum_age_hours, b.qa_status, b.hardness, "
+    "(SELECT x.t90_minutes FROM erp.compound_batch x WHERE x.batch_id = b.batch_id) AS "
+    "t90_minutes, (SELECT x.specific_gravity FROM erp.compound_batch x WHERE x.batch_id = "
+    "b.batch_id) AS specific_gravity")
 
 
 async def load(ctx: Ctx, batch_id: UUID) -> BatchOut | None:
@@ -282,7 +291,8 @@ async def finish_mixing(batch_id: UUID, ctx: Ctx = Depends(move)) -> BatchOut:
 
 @router.post("/batches/{batch_id}/qa", response_model=BatchOut)
 async def decide_qa(batch_id: UUID, body: QaIn, ctx: Ctx = Depends(qa)) -> BatchOut:
-    """Pass or fail a matured batch. A hardness outside the compound's spec cannot be approved."""
+    """Pass or fail a matured batch. A hardness, t90 or specific gravity outside the compound's
+    spec cannot be approved; t90 and specific gravity are required when the compound has a limit."""
     head = await require_batch(ctx, batch_id, "AWAITING_QA")
     if body.result == "PASSED":
         if body.hardness is None:
@@ -295,10 +305,21 @@ async def decide_qa(batch_id: UUID, body: QaIn, ctx: Ctx = Depends(qa)) -> Batch
     elif not body.note:
         raise HTTPException(422, "A failed batch needs a note explaining why")
     spec = await one(
-        ctx, "SELECT c.output_item_id FROM erp.compound_batch b JOIN erp.compound c ON "
+        ctx, "SELECT c.output_item_id, c.t90_min, c.t90_max, c.sg_min, c.sg_max "
+        "FROM erp.compound_batch b JOIN erp.compound c ON "
         "c.compound_id = b.compound_id WHERE b.batch_id = :id", {"id": batch_id})
     assert spec is not None
     if body.result == "PASSED":
+        for name, value, low, high in (
+                ("t90", body.t90_minutes, spec["t90_min"], spec["t90_max"]),
+                ("specific gravity", body.specific_gravity, spec["sg_min"], spec["sg_max"])):
+            if low is None and high is None:
+                continue
+            if value is None:
+                raise HTTPException(422, f"Enter the measured {name} to approve a batch")
+            if (low is not None and value < low) or (high is not None and value > high):
+                raise HTTPException(422, f"The {name} {value} is outside the spec {low} to "
+                                         f"{high}; the batch cannot be approved")
         await clearance(ctx, kind="IN_PROCESS", subject_type="COMPOUND_BATCH", subject_id=batch_id,
                         item_id=spec["output_item_id"], since=None)
     await record_decision(
@@ -307,11 +328,14 @@ async def decide_qa(batch_id: UUID, body: QaIn, ctx: Ctx = Depends(qa)) -> Batch
         result="ACCEPT" if body.result == "PASSED" else "REJECT")
     await rows(
         ctx, "UPDATE erp.compound_batch SET qa_status = :r, hardness = :h, qa_note = :n, "
-        "qa_by = :me, qa_at = now() WHERE batch_id = :id RETURNING batch_id",
-        {"r": body.result, "h": body.hardness, "n": body.note,
+        "t90_minutes = :t, specific_gravity = :sg, qa_by = :me, qa_at = now() "
+        "WHERE batch_id = :id RETURNING batch_id",
+        {"r": body.result, "h": body.hardness, "n": body.note, "t": body.t90_minutes,
+         "sg": body.specific_gravity,
          "me": ctx.principal.profile.app_user_id, "id": batch_id})
     await audit(ctx, "batch.qa", "batch", batch_id,
-                {"batch_no": head["batch_no"], "result": body.result, "hardness": body.hardness})
+                {"batch_no": head["batch_no"], "result": body.result, "hardness": body.hardness,
+                 "t90_minutes": body.t90_minutes, "specific_gravity": body.specific_gravity})
     result = await load(ctx, batch_id)
     assert result is not None
     return result

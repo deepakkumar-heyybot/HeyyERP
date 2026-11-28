@@ -29,7 +29,8 @@ def payables_world(make_client, with_chart=True, qty="100"):
                                                      json={"unit_id": unit})
         assert seeded.status_code == 200, seeded.text
         w["acc"] = {a["code"]: a["account_id"] for a in seeded.json()}
-    w["grn"] = receive(make_client, w, qty)
+    if qty is not None:  # None: the caller receives the goods itself
+        w["grn"] = receive(make_client, w, qty)
     w["po_line"] = w["po"]["lines"][0]
     return w
 

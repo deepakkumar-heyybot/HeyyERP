@@ -86,6 +86,9 @@ SETTINGS: tuple[SettingDef, ...] = (
                "the day it is put to use (PRO_RATA_DAYS), the whole month it was put to use "
                "(FULL_MONTH) or the month after (NEXT_MONTH)", "DEFAULT",
                options=("PRO_RATA_DAYS", "FULL_MONTH", "NEXT_MONTH")),
+    SettingDef("assetDisposalApproval", "enum", "SALE", "Which asset disposals need approval "
+               "first: SALE (sold for money), ALL (also scrapped for nothing) or OFF",
+               "DEFAULT", options=("SALE", "ALL", "OFF")),
     SettingDef("depreciationLateBooking", "enum", "REFUSE", "Depreciation of a month whose "
                "posting date has passed: REFUSE it (a closed month stays closed) or "
                "BOOK_IN_CURRENT_MONTH (booked now, with the month named in the narration)",

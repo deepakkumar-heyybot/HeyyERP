@@ -551,6 +551,11 @@
    "default": "PRO_RATA_DAYS",
    "rule": "DEFAULT"
   },
+  "assetDisposalApproval": {
+   "kind": "enum",
+   "default": "SALE",
+   "rule": "DEFAULT"
+  },
   "depreciationLateBooking": {
    "kind": "enum",
    "default": "REFUSE",
@@ -707,6 +712,7 @@
   "breakdown": "BD",
   "challan": "CHL",
   "count": "CNT",
+  "debit_note": "DBN",
   "dispatch": "DSP",
   "grn": "GRN",
   "indent": "IND",
@@ -732,6 +738,7 @@
   "work_order": "WO"
  },
  "approval_document_types": [
+  "asset_sale",
   "bill",
   "bom",
   "count",
@@ -744,6 +751,7 @@
   "vendor"
  ],
  "registered_document_types": [
+  "asset_sale",
   "bill",
   "bom",
   "count",

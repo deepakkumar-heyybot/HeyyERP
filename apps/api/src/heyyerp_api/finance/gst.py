@@ -161,8 +161,19 @@ async def gstr3b(ctx: Ctx, unit_id: UUID, first: date, after: date) -> dict[str,
                        b["gstin"] is None or b["gstin"][:2] == state),
                "taxable_amount": str(b["taxable_amount"])}
               for b in await bills_in(ctx, unit_id, first, after)]
-    credit: dict[str, Any] = {"bills": len(inward), "taxable_amount": str(sum(
-        (Decimal(i["taxable_amount"]) for i in inward), ZERO)), **heads(inward)}
+    notes = await rows(  # input credit given back by the debit notes applied in the month
+        ctx, "SELECT r.taxable_amount, r.tax_amount, v.gstin FROM erp.purchase_return r JOIN "
+        "erp.grn g ON g.grn_id = r.grn_id JOIN erp.vendor v ON v.vendor_id = r.vendor_id WHERE "
+        "g.unit_id = :u AND r.applied_at >= :a AND r.applied_at < :b",
+        {"u": unit_id, "a": first, "b": after})
+    inward += [{**{h: str(-Decimal(v)) for h, v in split(
+        n["taxable_amount"], n["tax_amount"],
+        n["gstin"] is None or n["gstin"][:2] == state).items()},
+        "taxable_amount": str(-n["taxable_amount"])} for n in notes]
+    credit: dict[str, Any] = {
+        "bills": len(inward) - len(notes), "debit_notes": len(notes),
+        "taxable_amount": str(sum((Decimal(i["taxable_amount"]) for i in inward), ZERO)),
+        **heads(inward)}
     net = {h: str(Decimal(outward[h]) - Decimal(credit[h])) for h in ("cgst", "sgst", "igst")}
     return {"outward": outward, "input_credit": credit,
             # negative is credit left over; set-off between heads is for the filer

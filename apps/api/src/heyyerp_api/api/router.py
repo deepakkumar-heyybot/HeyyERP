@@ -30,6 +30,7 @@ from heyyerp_api.hr.punches import router as punches_router
 from heyyerp_api.inventory.counts import router as counts_router
 from heyyerp_api.inventory.grn import router as grn_router
 from heyyerp_api.inventory.issues import router as issues_router
+from heyyerp_api.inventory.returns import router as returns_router
 from heyyerp_api.inventory.stock import router as stock_router
 from heyyerp_api.inventory.transfers import router as transfers_router
 from heyyerp_api.maintenance.breakdowns import router as breakdowns_router
@@ -89,6 +90,7 @@ api_router.include_router(indents_router)
 api_router.include_router(rfq_router)
 api_router.include_router(orders_router)
 api_router.include_router(grn_router)
+api_router.include_router(returns_router)
 api_router.include_router(stock_router)
 api_router.include_router(issues_router)
 api_router.include_router(transfers_router)

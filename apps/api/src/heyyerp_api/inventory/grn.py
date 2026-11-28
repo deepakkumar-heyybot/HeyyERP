@@ -271,17 +271,26 @@ async def inspect_line(grn_line_id: UUID, body: InspectIn, ctx: Ctx = Depends(de
             idempotency_key=f"grn-reject:{grn_line_id}")
         await ledger.take_layers(ctx, unit_id=line["unit_id"], item_id=line["item_id"],
                                  quantity=rejected, issue_ledger_id=out)
-        if await one(ctx, "SELECT 1 AS x FROM erp.purchase_return WHERE grn_id = :id",
-                     {"id": line["grn_id"]}) is None:
+        open_return = await one(
+            ctx, "SELECT return_id FROM erp.purchase_return WHERE grn_id = :id AND "
+            "status = 'DRAFT' FOR UPDATE", {"id": line["grn_id"]})
+        if open_return is None:
             vendor = await one(ctx, "SELECT vendor_id FROM erp.purchase_order WHERE po_id = :id",
                                {"id": line["po_id"]})
             assert vendor is not None
-            await rows(
+            open_return = await one(
                 ctx,
                 "INSERT INTO erp.purchase_return(tenant_id, grn_id, vendor_id, return_no) VALUES "
                 "(erp.current_tenant_id(), :g, :v, :n) RETURNING return_id",
                 {"g": line["grn_id"], "v": vendor["vendor_id"],
                  "n": await next_number(ctx, "return")})
+            assert open_return is not None
+        await rows(
+            ctx, "INSERT INTO erp.purchase_return_line(tenant_id, return_id, grn_line_id, lot_id, "
+            "quantity, reason) VALUES (erp.current_tenant_id(), :r, :g, :l, :q, :why) "
+            "RETURNING return_line_id",
+            {"r": open_return["return_id"], "g": grn_line_id, "l": line["lot_id"], "q": rejected,
+             "why": body.note or "Rejected at incoming QA"})
     await rows(ctx, "UPDATE erp.grn_line SET accepted_qty = :a, rejected_qty = :r WHERE "
                "grn_line_id = :id RETURNING grn_line_id",
                {"a": body.accepted_qty, "r": rejected, "id": grn_line_id})
