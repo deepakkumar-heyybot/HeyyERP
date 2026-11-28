@@ -250,6 +250,8 @@
  "POST /api/v1/admin/users",
  "POST /api/v1/admin/users/invite",
  "POST /api/v1/admin/users/{user_id}/reset-password",
+ "POST /api/v1/ai/ask",
+ "POST /api/v1/ai/extract",
  "POST /api/v1/approvals",
  "POST /api/v1/approvals/bulk-approve",
  "POST /api/v1/approvals/delegations",

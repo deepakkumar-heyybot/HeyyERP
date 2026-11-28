@@ -36,6 +36,11 @@ class Settings(BaseSettings):
     # 32 random bytes, base64. Encrypts bank account numbers; the same key for everyone who shares
     # a database. Without it the features that store such values answer 503.
     data_encryption_key: str | None = None
+    # The AI assistant: "off" or "anthropic". Business data goes to the provider only when this
+    # is set AND the company switches on the rule aiAssistant.
+    ai_provider: str = "off"
+    anthropic_api_key: str | None = None
+    ai_model: str = "claude-opus-5-5"
     # The sales mailbox watched for customer schedules: "off" or "imap".
     mailbox_provider: str = "off"
     imap_host: str | None = None

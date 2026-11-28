@@ -18,6 +18,7 @@ dependencies = [
     "fpdf2>=2.8,<3.0",
     "uharfbuzz>=0.40",
     "segno>=1.6,<2.0",
+    "anthropic>=2.14,<3.0",
 ]
 
 [project.optional-dependencies]
