@@ -59,6 +59,27 @@ export function internalRoutes(auth: AuthInstance, record: ReturnType<typeof aud
     return context.json({ user_id: userId, created }, created ? 201 : 200);
   });
 
+  // A customer's portal login: a sign-in with no membership, so the ERP itself refuses it.
+  app.post("/portal-users", async (context) => {
+    const body = (await context.req.json().catch(() => ({}))) as { email?: string; name?: string };
+    const email = String(body.email ?? "").trim().toLowerCase();
+    const name = String(body.name ?? "").trim();
+    if (!email.includes("@") || !name) return context.json({ error: "email and name are required" }, 400);
+    const ctx = await auth.$context;
+    let found = await ctx.internalAdapter.findUserByEmail(email);
+    const created = !found;
+    if (found) {
+      const member = await ctx.adapter.findOne({ model: "member", where: [{ field: "userId", value: found.user.id }] });
+      if (member) return context.json({ error: "That address belongs to a staff account" }, 409);
+    } else {
+      await ctx.internalAdapter.createUser({ email, name, emailVerified: false }, ctx as never);
+      found = await ctx.internalAdapter.findUserByEmail(email);
+    }
+    if (!found) return context.json({ error: "The account could not be created" }, 500);
+    if (created) await sendReset(email);
+    return context.json({ user_id: found.user.id, created }, created ? 201 : 200);
+  });
+
   app.post("/users/:id/reset-password", async (context) => {
     const ctx = await auth.$context;
     const user = await ctx.internalAdapter.findUserById(context.req.param("id"));

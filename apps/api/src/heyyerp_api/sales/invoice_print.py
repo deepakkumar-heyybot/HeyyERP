@@ -205,13 +205,11 @@ def draw(pdf: InvoicePdf, d: dict[str, Any], profile: dict[str, Any], tax: tuple
         pdf.line_text(profile["footer"], 7, False, "C")
 
 
-@router.get("/sales/invoices/{invoice_id}/pdf")
-async def invoice_pdf(invoice_id: UUID, ctx: Ctx = Depends(read)) -> Response:
-    clause, params = scope_clause(ctx, "unit_id")
+async def render_invoice(ctx: Ctx, invoice_id: UUID) -> tuple[bytes, str]:
+    """The tax invoice as a PDF, and its number. The caller has already decided who may see it."""
     einv = await one(
         ctx, "SELECT unit_id, irn, irn_ack_no, irn_ack_date, signed_qr, ewb_no, ewb_vehicle_no, "
-        "due_date FROM erp.customer_invoice WHERE invoice_id = :id"
-        f"{' AND ' + clause if clause else ''}", {**params, "id": invoice_id})
+        "due_date FROM erp.customer_invoice WHERE invoice_id = :id", {"id": invoice_id})
     if einv is None:
         raise not_found("Invoice")
     try:
@@ -229,6 +227,16 @@ async def invoice_pdf(invoice_id: UUID, ctx: Ctx = Depends(read)) -> Response:
     copies = COPIES[str(await rules.get_value(ctx, "invoiceCopies"))]
     for label in copies:
         draw(pdf, d, profile, tax, label, einv)
-    await audit(ctx, "invoice.print", "invoice", invoice_id, {"invoice_no": d["invoice_no"]})
-    return Response(bytes(pdf.output()), media_type="application/pdf", headers={
-        "Content-Disposition": f'attachment; filename="{d["invoice_no"]}.pdf"'})
+    return bytes(pdf.output()), str(d["invoice_no"])
+
+
+@router.get("/sales/invoices/{invoice_id}/pdf")
+async def invoice_pdf(invoice_id: UUID, ctx: Ctx = Depends(read)) -> Response:
+    clause, params = scope_clause(ctx, "unit_id")
+    if await one(ctx, "SELECT 1 AS x FROM erp.customer_invoice WHERE invoice_id = :id"
+                 f"{' AND ' + clause if clause else ''}", {**params, "id": invoice_id}) is None:
+        raise not_found("Invoice")
+    content, number = await render_invoice(ctx, invoice_id)
+    await audit(ctx, "invoice.print", "invoice", invoice_id, {"invoice_no": number})
+    return Response(content, media_type="application/pdf", headers={
+        "Content-Disposition": f'attachment; filename="{number}.pdf"'})

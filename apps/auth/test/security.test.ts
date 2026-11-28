@@ -234,6 +234,20 @@ describe.skipIf(!ADMIN)("sign-in security", () => {
     expect(await sessionOf(cookie)).toBeNull();
   });
 
+  it("makes a customer's portal login outside the organization, never for a staff address", async () => {
+    const email = "buyer@customer.example";
+    const made = await asApi("/portal-users", { email, name: "Buyer Person" });
+    expect(made.status).toBe(201);
+    const { user_id } = await made.json();
+    expect((await pool.query(`SELECT 1 FROM auth.member WHERE "userId" = $1`, [user_id])).rowCount).toBe(0);
+    expect((await call("/reset-password", { token: linkIn(email), newPassword: PASSWORD })).status).toBe(200);
+    expect((await signIn(email)).status).toBe(200);
+    const staff = "staffer@vrub.example";
+    await asApi("/users", { email: staff, name: "Staff Person" });
+    expect((await asApi("/portal-users", { email: staff, name: "Staff Person" })).status).toBe(409);
+    expect((await asApi("/portal-users", { email, name: "Buyer Person" }, "wrong")).status).toBe(404);
+  });
+
   // ---------------------------------------------------------------- shop-floor PIN
   const erpPerson = async (email: string, code: string) => {
     await signUp(email);

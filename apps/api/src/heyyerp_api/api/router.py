@@ -1,6 +1,7 @@
 from fastapi import APIRouter
 
 from heyyerp_api.admin.audit import router as admin_audit_router
+from heyyerp_api.admin.portal_users import router as portal_users_router
 from heyyerp_api.admin.roles import router as admin_roles_router
 from heyyerp_api.admin.terminals import router as terminals_router
 from heyyerp_api.admin.users import router as admin_users_router
@@ -49,6 +50,7 @@ from heyyerp_api.masters.org import router as org_router
 from heyyerp_api.masters.parties import router as parties_router
 from heyyerp_api.masters.reference import router as reference_router
 from heyyerp_api.notify.api import router as notifications_router
+from heyyerp_api.portal.api import router as portal_router
 from heyyerp_api.procurement.cash import router as cash_router
 from heyyerp_api.procurement.indents import router as indents_router
 from heyyerp_api.procurement.orders import router as orders_router
@@ -111,6 +113,8 @@ api_router.include_router(ai_router)
 api_router.include_router(ppap_router)
 api_router.include_router(spc_router)
 api_router.include_router(voice_router)
+api_router.include_router(portal_router)
+api_router.include_router(portal_users_router)
 api_router.include_router(stock_router)
 api_router.include_router(issues_router)
 api_router.include_router(transfers_router)
