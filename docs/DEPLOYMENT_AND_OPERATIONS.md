@@ -38,6 +38,12 @@ git, chat or tickets.
 | `WHATSAPP_PROVIDER`, `WHATSAPP_TOKEN` **secret**, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_TEMPLATE` | WhatsApp Business (`console` only logs) |
 | `GSP_PROVIDER`, `GSP_BASE_URL`, `GSP_TOKEN` **secret**, `GSP_IRN_PATH`, `GSP_IRN_CANCEL_PATH`, `GSP_EWB_PATH` | GST provider for e-invoice and e-way bill (`mock` is refused when `APP_ENV=production`) |
 
+**The auth service must not connect as the owner or `postgres`.** After `npm run db:migrate`, run
+`python -m heyyerp_api.cli auth-grants` as the owner and give the service its own login in that role
+(`CREATE ROLE heyyerp_auth LOGIN PASSWORD '...' NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE IN ROLE
+heyyerp_auth_rw;`). It can use Better Auth's tables, add ERP audit rows and look up who a sign-in is;
+it cannot read ERP business data or change the schema. `npm run db:migrate` still runs with the owner.
+
 ## 3. First deployment
 
 1. Create the database and two logins: the owner (migrations) and `heyyerp_app` (the API, created as
@@ -132,6 +138,9 @@ Set alerts by e-mail or WhatsApp to the administrator for: readiness failing for
 - [ ] `APP_ENV=production`; `GSP_PROVIDER` is `http` (or e-invoice is off); no `console` mail provider.
 - [ ] The API connects as `heyyerp_app`, not as the owner or `postgres`; the database is not reachable
       from the internet; the database password is not the development one.
+- [ ] The auth service uses its limited login (`heyyerp_auth_rw`), not `postgres`. The development
+      database's `postgres` password was shared with a developer's machine in an auth `.env` file: change
+      it, and never reuse it for production.
 - [ ] All secrets rotated from the development values; none in git (`git log -p | grep -i password`
       returns nothing real).
 - [ ] Two-factor sign-in on for the Administrator, MD and Accounts roles (the rule is built in).

@@ -3,6 +3,7 @@
   python -m heyyerp_api.cli seed --tenant v-rub-suspensions
   python -m heyyerp_api.cli make-admin --tenant v-rub-suspensions --email you@vrub.example
   python -m heyyerp_api.cli encrypt-pans --tenant v-rub-suspensions
+  python -m heyyerp_api.cli auth-grants        (after `npm run db:migrate` in apps/auth)
 
 make-admin needs the person to have signed up first. For the very first administrator nobody
 can invite them yet, so two explicit options exist: --join-org adds them to the V-Rub
@@ -17,7 +18,13 @@ import psycopg
 
 from heyyerp_api.config import get_settings
 from heyyerp_api.masters.parties import sealed
-from heyyerp_api.rbac.seed import apply_auth_grants, create_app_user, seed_tenant
+from heyyerp_api.rbac.seed import (
+    AUTH_SERVICE_GROUP,
+    apply_auth_grants,
+    apply_auth_service_grants,
+    create_app_user,
+    seed_tenant,
+)
 
 ORG_ID, ORG_NAME = "vrub", "V-Rub Suspensions"
 
@@ -107,9 +114,14 @@ def main() -> None:
                        help="mark their email verified (when the mail service is not set up)")
     seal = commands.add_parser("encrypt-pans", help="Encrypt vendor PANs stored in the clear")
     seal.add_argument("--tenant", required=True)
+    commands.add_parser("auth-grants", help="Grant the auth service's limited database role")
     args = parser.parse_args()
 
     with connect() as conn:
+        if args.command == "auth-grants":
+            apply_auth_service_grants(conn)
+            print(f"Granted {AUTH_SERVICE_GROUP}. Give the auth service a login in that role.")
+            return
         tenant_id = tenant_id_for(conn, args.tenant)
         if args.command == "seed":
             seed_tenant(conn, tenant_id)

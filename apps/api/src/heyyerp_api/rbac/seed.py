@@ -174,3 +174,42 @@ def apply_auth_grants(conn: psycopg.Connection[Any]) -> None:
         END $$;
         """
     )
+
+
+AUTH_SERVICE_GROUP = "heyyerp_auth_rw"
+
+
+def apply_auth_service_grants(conn: psycopg.Connection[Any]) -> None:
+    """What the auth service's database login needs, and nothing more (no superuser).
+
+    It owns nothing and cannot change the schema (migrations run as the owner). It reads and
+    writes Better Auth's tables, and in the ERP it can only add audit rows and look up who a
+    sign-in belongs to. Make a login in this group:
+
+        CREATE ROLE heyyerp_auth LOGIN PASSWORD '...' NOSUPERUSER NOBYPASSRLS NOCREATEDB
+            NOCREATEROLE IN ROLE heyyerp_auth_rw;
+    """
+    conn.execute(
+        f"""
+        DO $$ BEGIN
+          IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{AUTH_SERVICE_GROUP}') THEN
+            CREATE ROLE {AUTH_SERVICE_GROUP} NOLOGIN;
+          END IF;
+        END $$;
+        GRANT USAGE ON SCHEMA auth, erp TO {AUTH_SERVICE_GROUP};
+        GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA auth TO {AUTH_SERVICE_GROUP};
+        GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA auth TO {AUTH_SERVICE_GROUP};
+        ALTER DEFAULT PRIVILEGES IN SCHEMA auth
+            GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO {AUTH_SERVICE_GROUP};
+        GRANT INSERT ON erp.audit_log TO {AUTH_SERVICE_GROUP};
+        GRANT SELECT (tenant_id, code) ON erp.tenant TO {AUTH_SERVICE_GROUP};
+        GRANT SELECT (user_id, tenant_id, auth_subject, email, role_id) ON erp.app_user
+            TO {AUTH_SERVICE_GROUP};
+        GRANT SELECT (role_id, tenant_id, code) ON erp.role TO {AUTH_SERVICE_GROUP};
+        -- It must find the tenant before it can set it: this role may see tenants' id and code.
+        DROP POLICY IF EXISTS auth_service_finds_tenant ON erp.tenant;
+        CREATE POLICY auth_service_finds_tenant ON erp.tenant FOR SELECT
+            TO {AUTH_SERVICE_GROUP} USING (true);
+        """
+    )
+
