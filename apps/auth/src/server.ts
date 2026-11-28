@@ -1,6 +1,7 @@
 import "dotenv/config";
 import { serve } from "@hono/node-server";
-import { auth } from "./auth.js";
+import { auth, record } from "./auth.js";
+import { internalRoutes } from "./internal.js";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 
@@ -13,6 +14,7 @@ app.use("/api/auth/*", cors({
   credentials: true,
 }));
 app.on(["GET", "POST"], "/api/auth/*", (context) => auth.handler(context.req.raw));
+app.route("/internal", internalRoutes(auth, record));
 app.get("/health/live", (context) => context.json({ status: "ok" }));
 
 const port = Number(process.env.PORT ?? 3001);

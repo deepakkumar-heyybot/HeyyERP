@@ -3,7 +3,10 @@ import { betterAuth } from "better-auth";
 import { organization, twoFactor } from "better-auth/plugins";
 import { PostgresDialect } from "kysely";
 import { Pool } from "pg";
+import { auditor } from "./audit.js";
+import { lockout, securityPlugin } from "./guard.js";
 import { sendAuthEmail } from "./mailer.js";
+import { hashPassword, verifyPassword } from "./password.js";
 
 const required = (key: string, fallback?: string) => {
   const value = process.env[key] ?? fallback;
@@ -25,13 +28,18 @@ if (skipEmailVerification) {
   console.warn("[auth] AUTH_SKIP_EMAIL_VERIFICATION is on: new accounts are verified without an email. Development only.");
 }
 
+export const pool = new Pool({
+  connectionString: required("DATABASE_URL", "postgresql://postgres:postgres@localhost:5432/heyyerp"),
+});
+export const record = auditor(pool, process.env.V_RUB_ORG_SLUG ?? "v-rub-suspensions");
+
 export const auth = betterAuth({
   appName: "heyyERP · V-Rub Suspensions",
   baseURL: required("AUTH_BASE_URL", "http://localhost:3001"),
   secret: authSecret ?? required("BETTER_AUTH_SECRET"),
   trustedOrigins: [required("WEB_BASE_URL", "http://localhost:5173")],
   database: {
-    dialect: new PostgresDialect({ pool: new Pool({ connectionString: required("DATABASE_URL", "postgresql://postgres:postgres@localhost:5432/heyyerp") }) }),
+    dialect: new PostgresDialect({ pool }),
     type: "postgres",
     schemaName: "auth",
   },
@@ -40,6 +48,13 @@ export const auth = betterAuth({
     requireEmailVerification: true,
     minPasswordLength: 12,
     maxPasswordLength: 128,
+    password: { hash: hashPassword, verify: verifyPassword }, // Argon2id (BRD 9.4)
+    onPasswordReset: async ({ user }) => {
+      // Only someone who reads this mailbox gets here: the address is theirs, and any lock ends.
+      await pool.query('UPDATE auth."user" SET "emailVerified" = true WHERE id = $1', [user.id]);
+      await lockout(pool).clear(user.email.toLowerCase());
+      await record("auth.password_reset", { userId: user.id, email: user.email }, { by: "link" });
+    },
     resetPasswordTokenExpiresIn: 600,
     revokeSessionsOnPasswordReset: true,
     sendResetPassword: async ({ user, url }) => sendAuthEmail({
@@ -77,12 +92,14 @@ export const auth = betterAuth({
       },
     }),
     twoFactor({ issuer: "heyyERP · V-Rub Suspensions", backupCodeOptions: { amount: 10, length: 10 } }),
+    // Last: its checks run after the second-factor plugin has said whether the person is in.
+    securityPlugin(pool, record),
   ],
   databaseHooks: skipEmailVerification
     ? { user: { create: { before: async (user) => ({ data: { ...user, emailVerified: true } }) } } }
     : undefined,
   rateLimit: {
-    enabled: true,
+    enabled: process.env.NODE_ENV !== "test", // the tests make many requests from one place
     window: 60,
     max: 10,
     // The ERP API checks the session on every request from one server address, so a shared

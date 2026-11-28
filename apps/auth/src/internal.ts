@@ -1,0 +1,78 @@
+// What the ERP API asks of the auth service on an administrator's behalf (FR-ADM-01, FR-ADM-03):
+// make a sign-in for a new person, send a password reset, and end a person's sessions. Server to
+// server only: it needs the shared secret AUTH_INTERNAL_TOKEN (32 characters or more) and answers
+// "not found" without it. No password is ever chosen or seen by the administrator: the person
+// gets a one-time link and sets their own.
+import { createHash, timingSafeEqual } from "node:crypto";
+import { Hono } from "hono";
+import type { auditor } from "./audit.js";
+import type { AuthInstance } from "./auth.js";
+
+const digest = (value: string) => createHash("sha256").update(value).digest();
+
+export function internalRoutes(auth: AuthInstance, record: ReturnType<typeof auditor>) {
+  const app = new Hono();
+  const web = () => process.env.WEB_BASE_URL ?? "http://localhost:5173";
+
+  app.use("*", async (context, next) => {
+    const secret = process.env.AUTH_INTERNAL_TOKEN ?? "";
+    const given = (context.req.header("authorization") ?? "").replace(/^Bearer /, "");
+    if (secret.length < 32 || !timingSafeEqual(digest(given), digest(secret))) {
+      return context.json({ error: "Not found" }, 404);
+    }
+    await next();
+  });
+
+  const sendReset = (email: string) =>
+    auth.api.requestPasswordReset({ body: { email, redirectTo: `${web()}/reset-password` } });
+
+  app.post("/users", async (context) => {
+    const body = (await context.req.json().catch(() => ({}))) as { email?: string; name?: string };
+    const email = String(body.email ?? "").trim().toLowerCase();
+    const name = String(body.name ?? "").trim();
+    if (!email.includes("@") || !name) return context.json({ error: "email and name are required" }, 400);
+    const ctx = await auth.$context;
+    const slug = process.env.V_RUB_ORG_SLUG ?? "v-rub-suspensions";
+    const organization = await ctx.adapter.findOne<{ id: string }>({
+      model: "organization", where: [{ field: "slug", value: slug }],
+    });
+    if (!organization) return context.json({ error: `The organization ${slug} does not exist` }, 409);
+    let found = await ctx.internalAdapter.findUserByEmail(email);
+    const created = !found;
+    if (!found) {
+      await ctx.internalAdapter.createUser({ email, name, emailVerified: false }, ctx as never);
+      found = await ctx.internalAdapter.findUserByEmail(email);
+    }
+    if (!found) return context.json({ error: "The account could not be created" }, 500);
+    const userId = found.user.id;
+    const member = await ctx.adapter.findOne({
+      model: "member",
+      where: [{ field: "userId", value: userId }, { field: "organizationId", value: organization.id }],
+    });
+    if (!member) {
+      await ctx.adapter.create({
+        model: "member", data: { organizationId: organization.id, userId, role: "member", createdAt: new Date() },
+      });
+    }
+    if (created) await sendReset(email); // the link also proves the address is theirs
+    return context.json({ user_id: userId, created }, created ? 201 : 200);
+  });
+
+  app.post("/users/:id/reset-password", async (context) => {
+    const ctx = await auth.$context;
+    const user = await ctx.internalAdapter.findUserById(context.req.param("id"));
+    if (!user) return context.json({ error: "Not found" }, 404);
+    await sendReset(user.email);
+    await ctx.internalAdapter.deleteUserSessions(user.id);
+    await record("auth.password_reset", { userId: user.id, email: user.email }, { by: "administrator" });
+    return context.json({ sent: true });
+  });
+
+  app.post("/users/:id/revoke-sessions", async (context) => {
+    const ctx = await auth.$context;
+    await ctx.internalAdapter.deleteUserSessions(context.req.param("id"));
+    return context.json({ revoked: true });
+  });
+
+  return app;
+}
