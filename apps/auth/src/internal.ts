@@ -8,6 +8,7 @@ import { Hono } from "hono";
 import type { auditor } from "./audit.js";
 import type { AuthInstance } from "./auth.js";
 import { keyHash, newTerminalKey } from "./shopfloor.js";
+import { normalPhone } from "./sms.js";
 
 const digest = (value: string) => createHash("sha256").update(value).digest();
 
@@ -94,6 +95,31 @@ export function internalRoutes(auth: AuthInstance, record: ReturnType<typeof aud
     const ctx = await auth.$context;
     await ctx.internalAdapter.deleteUserSessions(context.req.param("id"));
     return context.json({ revoked: true });
+  });
+
+  // A worker with no e-mail: a sign-in known by a mobile number, used with a code by SMS. The
+  // address is a placeholder that can receive nothing and has no password.
+  app.post("/phone-users", async (context) => {
+    const body = (await context.req.json().catch(() => ({}))) as { phone?: string; name?: string };
+    const phone = normalPhone(String(body.phone ?? ""));
+    const name = String(body.name ?? "").trim();
+    if (!phone || !name) return context.json({ error: "a mobile number and a name are required" }, 400);
+    const ctx = await auth.$context;
+    const slug = process.env.V_RUB_ORG_SLUG ?? "v-rub-suspensions";
+    const organization = await ctx.adapter.findOne<{ id: string }>({ model: "organization", where: [{ field: "slug", value: slug }] });
+    if (!organization) return context.json({ error: `The organization ${slug} does not exist` }, 409);
+    const email = `phone-${phone.slice(1)}@no-email.invalid`;
+    // Never take over an account that already exists: somebody could have made it beforehand.
+    if (await ctx.adapter.findOne({ model: "shopPhone", where: [{ field: "phone", value: phone }] })
+        || await ctx.internalAdapter.findUserByEmail(email)) {
+      return context.json({ error: "That number already has a sign-in" }, 409);
+    }
+    await ctx.internalAdapter.createUser({ email, name, emailVerified: true }, ctx as never);
+    const found = await ctx.internalAdapter.findUserByEmail(email);
+    if (!found) return context.json({ error: "The account could not be created" }, 500);
+    await ctx.adapter.create({ model: "member", data: { organizationId: organization.id, userId: found.user.id, role: "member", createdAt: new Date() } });
+    await ctx.adapter.create({ model: "shopPhone", data: { userId: found.user.id, phone } });
+    return context.json({ user_id: found.user.id, phone }, 201);
   });
 
   // Shop-floor terminals. The key is returned once; only its hash is kept.

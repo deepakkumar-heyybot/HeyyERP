@@ -63,6 +63,16 @@ export function securityPlugin(pool: Pool, record: ReturnType<typeof auditor>) {
     hooks: {
       before: [
         {
+          // Addresses under this domain stand for a worker's mobile number; only the
+          // administrator's route makes them.
+          matcher: (ctx) => ctx.path === "/sign-up/email" || ctx.path === "/change-email",
+          handler: createAuthMiddleware(async (ctx) => {
+            if (address(ctx.body?.email ?? ctx.body?.newEmail).endsWith("@no-email.invalid")) {
+              throw new APIError("BAD_REQUEST", { code: "RESERVED_ADDRESS", message: "That e-mail address cannot be used" });
+            }
+          }),
+        },
+        {
           matcher: (ctx) => ctx.path === "/sign-in/email",
           handler: createAuthMiddleware(async (ctx) => {
             const email = address(ctx.body?.email);

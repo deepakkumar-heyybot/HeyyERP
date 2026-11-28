@@ -51,7 +51,7 @@ class Principal:
     two_factor_enabled: bool
     tenant_id: UUID
     profile: Profile
-    sign_in_method: str = "password"  # "password", "pin" (shop floor) or "sso"
+    sign_in_method: str = "password"  # "password", "pin" or "otp" (shop floor), "sso"
 
     @property
     def role(self) -> str:

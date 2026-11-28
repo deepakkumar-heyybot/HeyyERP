@@ -359,6 +359,57 @@ describe.skipIf(!ADMIN)("sign-in security", () => {
     expect(await events(email)).toContain("auth.locked");
   });
 
+  it("signs a worker without e-mail in with a one-time code, on a registered terminal only", async () => {
+    const sent: { to: string; text: string }[] = [];
+    globalThis.__heyyerpTestSmsSink = (m) => sent.push(m);
+    const made = await asApi("/phone-users", { name: "Press Operator", phone: "98765 43210" });
+    expect(made.status).toBe(201);
+    const { user_id, phone } = await made.json();
+    expect(phone).toBe("+919876543210");
+    const role = (await pool.query(
+      `INSERT INTO erp.role(tenant_id, code, name) VALUES ($1,'OPERATOR','Operator')
+       ON CONFLICT (tenant_id, code) DO UPDATE SET name = EXCLUDED.name RETURNING role_id`, [tenant])).rows[0].role_id;
+    await pool.query("INSERT INTO erp.app_user(tenant_id, auth_subject, role_id, display_name) VALUES ($1,$2,$3,'P')", [tenant, user_id, role]);
+    expect((await asApi("/phone-users", { name: "Again", phone: "+919876543210" })).status).toBe(409);
+    expect((await call("/sign-up/email", { email: "phone-919000000000@no-email.invalid", password: PASSWORD, name: "X" })).status).toBe(400);
+
+    const press = await terminal("Press shop 5");
+    const ask = (number: string, cookie?: string) => call("/otp/send", { phone: number }, cookie);
+    const verify = (number: string, code: string) => call("/otp/verify", { phone: number, code }, press.cookie);
+    const again = () => pool.query(`UPDATE auth."otp" SET "sentAt" = now() - interval '2 minutes'`);
+    expect((await ask(phone)).status).toBe(403); // an ordinary computer
+    const stranger = await ask("9123456789", press.cookie);
+    const known = await ask(phone, press.cookie);
+    expect([stranger.status, known.status]).toEqual([200, 200]);
+    expect(await stranger.json()).toEqual(await known.json()); // nobody learns who has a number
+    expect(sent.map((m) => m.to)).toEqual([phone]);
+    const code = /\b(\d{6})\b/.exec(sent[0]!.text)![1]!;
+    expect((await ask(phone, press.cookie)).status).toBe(429); // one a minute
+    const signed = await verify(phone, code);
+    expect(signed.status).toBe(200);
+    expect((await sessionOf(cookieOf(signed))).session.method).toBe("otp");
+    expect((await call("/update-user", { name: "Y" }, cookieOf(signed))).status).toBe(403);
+    expect((await verify(phone, code)).status).toBe(401); // a code works once
+
+    await again();
+    await ask(phone, press.cookie);
+    const second = /\b(\d{6})\b/.exec(sent.at(-1)!.text)![1]!;
+    const bad = second === "000000" ? "000001" : "000000";
+    for (let i = 0; i < 5; i++) expect((await verify(phone, bad)).status).toBe(401);
+    expect((await verify(phone, second)).status).toBe(401); // five wrong tries spend it
+    await again();
+    await ask(phone, press.cookie);
+    await pool.query(`UPDATE auth."otp" SET "expiresAt" = now() - interval '1 second' WHERE phone = $1`, [phone]);
+    expect((await verify(phone, /\b(\d{6})\b/.exec(sent.at(-1)!.text)![1]!)).status).toBe(401);
+    for (let i = 0; i < 2; i++) { await again(); await ask(phone, press.cookie); }
+    await again();
+    expect((await ask(phone, press.cookie)).status).toBe(429); // five an hour
+    const many = await Promise.all(Array.from({ length: 10 }, () => ask("9988776655", press.cookie)));
+    expect(many.filter((a) => a.status === 200).length).toBe(1);
+    globalThis.__heyyerpTestSmsSink = undefined;
+    expect((await ask("9988776600", press.cookie)).status).toBe(503); // no SMS service set up
+  });
+
   it("refuses a PIN to Administrator, MD, Accounts, second-factor users and strangers", async () => {
     const press = await terminal("Press shop 4");
     for (const code of ["ADMIN", "MD", "ACCOUNTS"]) {

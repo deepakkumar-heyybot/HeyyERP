@@ -262,6 +262,7 @@
  "POST /api/v1/admin/terminals/{terminal_id}/disable",
  "POST /api/v1/admin/users",
  "POST /api/v1/admin/users/invite",
+ "POST /api/v1/admin/users/shop-floor",
  "POST /api/v1/admin/users/{user_id}/reset-password",
  "POST /api/v1/ai/ask",
  "POST /api/v1/ai/extract",

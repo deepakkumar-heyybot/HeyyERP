@@ -1,6 +1,8 @@
 """A shop-floor PIN or a company-account session is never a second factor, and the administrator
 registers the shop-floor terminals (BRD FR-ADM-06, FR-ADM-07, 9.4)."""
 
+from uuid import uuid4
+
 import pytest
 
 from heyyerp_api.admin import auth_service
@@ -14,7 +16,7 @@ ITEMS = "/api/v1/product/items?limit=1"
 TERMINALS = "/api/v1/admin/terminals"
 
 
-@pytest.mark.parametrize("method", ["pin", "sso"])
+@pytest.mark.parametrize("method", ["pin", "otp", "sso"])
 @pytest.mark.parametrize("role", ["ADMIN", "MD", "ACCOUNTS"])
 def test_a_role_with_a_second_factor_refuses_pin_and_sso_sessions(make_client, role, method):
     got = make_client(role, method=method).get(ITEMS)
@@ -69,3 +71,31 @@ def test_only_the_administrator_registers_and_disables_terminals(
                  "'terminal.%%' order by audit_id desc limit 2")
     assert {r[0] for r in logged} == {"terminal.register", "terminal.disable"}
     assert all("k" * 32 not in r[1] for r in logged)  # the key is never written down
+
+
+def test_the_administrator_adds_a_worker_without_email(make_client, api_database, monkeypatch):
+    calls = []
+
+    async def call(path, body):
+        calls.append((path, body))
+        return {"user_id": "phone-worker-" + body["phone"][-6:], "phone": "+91" + body["phone"]}
+
+    monkeypatch.setitem(auth_service.override, "call", call)
+    url = "/api/v1/admin/users/shop-floor"
+    number = "9" + str(uuid4().int)[:9]
+    body = {"display_name": "Press Operator", "phone": number, "role_code": "OPERATOR",
+            "all_plants": True}
+    for role in ("PLANT_HEAD", "HR", "OPERATOR"):
+        assert Fresh(make_client, role).post(url, json=body).status_code == 403, role
+    for boss in ("ADMIN", "MD", "ACCOUNTS"):
+        refused = Fresh(make_client, "ADMIN").post(url, json={**body, "role_code": boss})
+        assert refused.status_code == 422 and "second factor" in refused.json()["detail"], boss
+    assert calls == []
+    assert Fresh(make_client, "ADMIN").post(url, json={**body, "phone": "12345"}
+                                            ).status_code == 422
+    made = Fresh(make_client, "ADMIN").post(url, json=body)
+    assert made.status_code == 201, made.text
+    assert made.json()["email"] is None and made.json()["role"] == "OPERATOR"
+    logged = sql(api_database, "select details::text from erp.audit_log where action = "
+                 "'user.create' order by audit_id desc limit 1")[0][0]
+    assert number not in logged and number[-4:] in logged

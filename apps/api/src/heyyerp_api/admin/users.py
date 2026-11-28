@@ -27,6 +27,7 @@ from heyyerp_api.masters.common import (
     requires,
     rows,
 )
+from heyyerp_api.security import needs_mfa
 
 router = APIRouter(prefix="/admin", tags=["administration"])
 manage = requires("admin")
@@ -182,6 +183,53 @@ async def create_user(body: UserIn, ctx: Ctx = Depends(manage)) -> UserOut:
     await audit(ctx, "user.create", "app_user", created["user_id"],
                 {"role": body.role_code.upper(), "all_plants": body.all_plants,
                  "unit_ids": body.unit_ids})
+    row = await fetch_user(ctx, created["user_id"])
+    assert row is not None
+    return user_out(row)
+
+
+class ShopFloorIn(Strict):
+    display_name: str = Field(min_length=2, max_length=120)
+    phone: str = Field(pattern=r"^(\+\d{10,15}|[6-9]\d{9})$")
+    role_code: str
+    department_id: UUID | None = None
+    all_plants: bool = False
+    unit_ids: list[UUID] = []
+
+    @model_validator(mode="after")
+    def _scope(self) -> Self:
+        if self.all_plants == bool(self.unit_ids):
+            raise ValueError("Give either all_plants=true or a non-empty unit_ids list")
+        return self
+
+
+@router.post("/users/shop-floor", response_model=UserOut, status_code=status.HTTP_201_CREATED)
+async def add_shop_floor_worker(body: ShopFloorIn, ctx: Ctx = Depends(manage)) -> UserOut:
+    """A worker with no e-mail, who signs in on a shop-floor terminal with a code sent by SMS
+    (BRD FR-ADM-06). Roles that need a second factor cannot be given such a sign-in."""
+    role = body.role_code.upper()
+    permissions = [r["code"] for r in await rows(
+        ctx, "SELECT p.code FROM erp.role r JOIN erp.role_permission rp ON rp.role_id = "
+        "r.role_id JOIN erp.permission p ON p.permission_id = rp.permission_id WHERE r.code = :r",
+        {"r": role})]
+    if not await one(ctx, "SELECT 1 AS x FROM erp.role WHERE code = :r AND active", {"r": role}):
+        raise HTTPException(422, f"Unknown or retired role {body.role_code}")
+    if needs_mfa(role, permissions):
+        raise HTTPException(422, "This role needs a second factor; it needs an e-mail sign-in")
+    made = await auth_service.call("/phone-users",
+                                   {"phone": body.phone, "name": body.display_name})
+    with db_errors("This number already has an ERP profile; user"):
+        created = await one(
+            ctx, "INSERT INTO erp.app_user(tenant_id, auth_subject, role_id, department_id, "
+            "display_name, phone) SELECT erp.current_tenant_id(), :sub, role_id, :dept, :name, "
+            ":phone FROM erp.role WHERE code = :role RETURNING user_id",
+            {"sub": made["user_id"], "dept": body.department_id, "name": body.display_name,
+             "phone": made["phone"], "role": role})
+    assert created is not None
+    await replace_scope(ctx, created["user_id"], [] if body.all_plants else body.unit_ids)
+    await audit(ctx, "user.create", "app_user", created["user_id"],
+                {"role": role, "sign_in": "sms", "phone_ends": made["phone"][-4:],
+                 "all_plants": body.all_plants, "unit_ids": body.unit_ids})
     row = await fetch_user(ctx, created["user_id"])
     assert row is not None
     return user_out(row)
