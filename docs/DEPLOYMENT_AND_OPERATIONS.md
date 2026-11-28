@@ -65,6 +65,10 @@ it cannot read ERP business data or change the schema. `npm run db:migrate` stil
 4. Deploy the new API image (one instance at a time if there are several), then auth and web.
 5. Smoke test (section 8). Watch the logs and the job monitor for 30 minutes.
 
+**Revision `0040` (GST on inter-unit invoices) needs:** back up; `alembic upgrade head`; restart the
+API. No seed run. Invoices raised earlier keep no tax lines and cannot get an e-invoice (cancel and
+raise again).
+
 **Revision `0039` (debit notes, asset sale approval, t90 and specific gravity) needs:** back up;
 `alembic upgrade head`; then `python -m heyyerp_api.cli seed --tenant v-rub-suspensions`, which adds the
 approval rule `R-ASSET` (**without it an asset sale cannot be sent for approval**); then restart the API.

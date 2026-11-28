@@ -9,7 +9,7 @@ single document a frontend developer needs to start building screens against the
 |---|---|
 | Backend built | Phases 0 to 11 and most of Phase 12: sign-in security, organization and master data, approvals (with delegation and links), product engineering, procurement, inventory, manufacturing, quality, sales and dispatch, finance (accounts, bills, payments, receivables, GST, TDS, costing, fixed assets, consolidation), maintenance, HR, kaizen, reports, notifications, e-invoice and e-way bill, invoice printing |
 | Not built yet | Payroll and recruitment (BRD phase 2); mailbox watcher, barcode labels, AI copilot and OCR (section 11) |
-| API size | 437 endpoints under `/api/v1`, all documented live at `<API URL>/api/v1/docs` (Swagger) |
+| API size | 449 endpoints under `/api/v1`, all documented live at `<API URL>/api/v1/docs` (Swagger) |
 | Database | PostgreSQL, 36 migrations (`0001` to `0036`), row-level security on every tenant table |
 | Tests | 514 automated tests; regression guards fail if an endpoint or permission changes by accident |
 | Web app | `apps/web` has only the sign-in, sign-up, password reset and 2FA screens. Everything else is yours to build. A short hand-over with the build order is in `docs/FRONTEND_HANDOVER.md` |
@@ -540,6 +540,37 @@ before 28 Nov 2026 have no plant on file and show only to all-plant users.
   Status `DRAFT` → `DEBIT_NOTED` → `CLOSED`. The bill's `paid_amount` is what is settled, so it includes
   applied debit notes (as it already includes TDS). There is no printable debit note yet.
 
+### 8.27 Labels and scanning, material planning, vendor rating, inter-unit GST
+**Labels** (`GET /labels/{lot|batch|prod_lot|dispatch}/{id}?format=pdf|zpl&copies=1`): Code 39. Needs the
+module of the thing (`inventory`, `manufacturing`, `manufacturing`, `sales`). `dispatch` gives one label
+per lot shipped. `pdf` prints from any computer; `zpl` is the file to send to a Zebra printer. Size and
+resolution: rules `labelWidthMm` (100), `labelHeightMm` (50), `labelDpi` (203). Use 75 mm or wider:
+long numbers make very thin bars on a 50 mm label.
+
+**Scanning** (a USB scanner types the code into the focused field; submit on Enter):
+- `GET /inventory/scan?code=&store_id=` returns a **list** of matches (`LOT`, `BATCH`, `PROD_LOT`); a lot
+  number moved between stores matches once per store.
+- Issue: `POST /inventory/issues` lines accept `lot_id` (on every line or on none). A 409 names the lot that
+  must go first (rule `scanIssueOrder`: `ENFORCE` or `ANY`).
+- Transfer: use the `lot_id` of the match. Count: `POST /inventory/counts/{id}/scan`
+  `{code, counted_qty, item_id?}`.
+
+**Material planning:** `GET /manufacturing/mrp?unit_id=&horizon_days=` returns rows (`action` `BUY`, `MAKE`,
+`MIX`, `NO_BOM`; `gross`, `safety`, `stock`, `incoming`, `net`) and `warnings`.
+`POST /manufacturing/mrp/indents` `{unit_id, horizon_days?, department_id?, needed_by?}` (`indent.raise`)
+creates **draft** indents for the `BUY` rows; 409 when nothing is short. Rules `mrpHorizonDays` (30),
+`mrpSafetyStock`. It nets quantities only; it does not yet use lead times or dates.
+
+**Vendor rating:** `GET /procurement/vendor-ratings?unit_id=&vendor_id=&days=` (procurement module), best
+first: `score`, `quality_score`, `delivery_score`, `price_score` (null when there is no data), and the
+MSME open and overdue amounts. Rules `ratingWindowDays`, `ratingGraceDays`, `rating*Weight`.
+
+**Inter-unit invoice (this changes the existing screen):** when the two plants have different GSTINs,
+`POST /sales/inter-unit-invoices` needs `tax_code_id` (and/or `item_tax_codes: [{item_id, tax_code_id}]`),
+otherwise 422. The invoice now has `lines`, `tax_amount` and `irn_status`. E-invoice and e-way bill
+work as on customer invoices: `GET .../{id}/einvoice`, `POST .../{id}/irn`, `/irn/cancel`, `/ewb`,
+`/ewb/vehicle`, `/ewb/cancel` (the sending plant raises them).
+
 ## 9. Every endpoint
 
 Generated from the code (`python apps/api/scripts/endpoint_inventory.py`). "Needs" is the permission
@@ -783,6 +814,9 @@ or module the caller must have; "signed in" means any signed-in person with an E
 | POST | `/api/v1/inventory/counts/{count_id}/submit` | `inv.count` |
 | GET | `/api/v1/inventory/expiring` | module `inventory` |
 | POST | `/api/v1/inventory/grn-lines/{grn_line_id}/inspect` | `qa.approve` |
+| GET | `/api/v1/inventory/scan` | module `inventory` |
+| POST | `/api/v1/inventory/counts/{count_id}/scan` | as the other count entry |
+| GET | `/api/v1/labels/{kind}/{subject_id}` | the subject's module |
 | GET | `/api/v1/inventory/purchase-returns` | module `inventory` |
 | GET | `/api/v1/inventory/purchase-returns/{return_id}` | module `inventory` |
 | POST | `/api/v1/inventory/purchase-returns/{return_id}/apply` | `fin.bill` |
@@ -867,6 +901,9 @@ or module the caller must have; "signed in" means any signed-in person with an E
 | GET | `/api/v1/manufacturing/batches/{batch_id}` | module `manufacturing` |
 | POST | `/api/v1/manufacturing/batches/{batch_id}/mixed` | `route.move` |
 | POST | `/api/v1/manufacturing/batches/{batch_id}/qa` | `qa.approve` |
+| GET | `/api/v1/manufacturing/mrp` | module `manufacturing` |
+| POST | `/api/v1/manufacturing/mrp/indents` | `indent.raise` |
+| GET | `/api/v1/procurement/vendor-ratings` | module `procurement` |
 | POST | `/api/v1/manufacturing/batches/{batch_id}/start-mixing` | `route.move` |
 | GET | `/api/v1/manufacturing/batches/{batch_id}/used-in` | module `manufacturing` |
 | GET | `/api/v1/manufacturing/compounds` | module `manufacturing` |
@@ -1074,6 +1111,12 @@ or module the caller must have; "signed in" means any signed-in person with an E
 | GET | `/api/v1/sales/inter-unit-invoices/{invoice_id}` | module `sales` |
 | POST | `/api/v1/sales/inter-unit-invoices/{invoice_id}/cancel` | `gst` |
 | POST | `/api/v1/sales/inter-unit-invoices/{invoice_id}/gst-reference` | `gst` |
+| GET | `/api/v1/sales/inter-unit-invoices/{invoice_id}/einvoice` | module `sales` |
+| POST | `/api/v1/sales/inter-unit-invoices/{invoice_id}/irn` | `gst` or `sales.dispatch` |
+| POST | `/api/v1/sales/inter-unit-invoices/{invoice_id}/irn/cancel` | `gst` or `sales.dispatch` |
+| POST | `/api/v1/sales/inter-unit-invoices/{invoice_id}/ewb` | `gst` or `sales.dispatch` |
+| POST | `/api/v1/sales/inter-unit-invoices/{invoice_id}/ewb/vehicle` | `gst` or `sales.dispatch` |
+| POST | `/api/v1/sales/inter-unit-invoices/{invoice_id}/ewb/cancel` | `gst` or `sales.dispatch` |
 | GET | `/api/v1/sales/invoices` | module `sales` |
 | GET | `/api/v1/sales/invoices/{invoice_id}` | module `sales` |
 | POST | `/api/v1/sales/invoices/{invoice_id}/cancel` | `sales.dispatch` |
