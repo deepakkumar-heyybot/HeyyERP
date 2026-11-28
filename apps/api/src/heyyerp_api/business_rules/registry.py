@@ -92,6 +92,8 @@ SETTINGS: tuple[SettingDef, ...] = (
                "DEFAULT", options=("REFUSE", "BOOK_IN_CURRENT_MONTH")),
     SettingDef("leaveYearStartMonth", "int", 1, "Month the leave year starts (1 = January, 4 = "
                "April, with the financial year)", "DEFAULT", minimum=1, maximum=12),
+    SettingDef("attendanceMaxShiftHours", "int", 16, "Punches within this many hours of the first "
+               "one belong to the same working day", "DEFAULT", minimum=4, maximum=23),
     SettingDef("leaveCountSundays", "bool", False, "Sundays inside a leave count as leave days",
                "DEFAULT"),
     SettingDef("leaveHolidaysCount", "bool", False, "Company holidays inside a leave count as "

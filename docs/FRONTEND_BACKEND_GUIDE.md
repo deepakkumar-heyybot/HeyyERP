@@ -9,7 +9,7 @@ single document a frontend developer needs to start building screens against the
 |---|---|
 | Backend built | Phases 0 to 11 and most of Phase 12: sign-in security, organization and master data, approvals (with delegation and links), product engineering, procurement, inventory, manufacturing, quality, sales and dispatch, finance (accounts, bills, payments, receivables, GST, TDS, costing, fixed assets, consolidation), maintenance, HR, kaizen, reports, notifications, e-invoice and e-way bill, invoice printing |
 | Not built yet | Payroll and recruitment (BRD phase 2); mailbox watcher, barcode labels, AI copilot and OCR (section 11) |
-| API size | 430 endpoints under `/api/v1`, all documented live at `<API URL>/api/v1/docs` (Swagger) |
+| API size | 432 endpoints under `/api/v1`, all documented live at `<API URL>/api/v1/docs` (Swagger) |
 | Database | PostgreSQL, 36 migrations (`0001` to `0036`), row-level security on every tenant table |
 | Tests | 514 automated tests; regression guards fail if an endpoint or permission changes by accident |
 | Web app | `apps/web` has only the sign-in, sign-up, password reset and 2FA screens. Everything else is yours to build. A short hand-over with the build order is in `docs/FRONTEND_HANDOVER.md` |
@@ -511,6 +511,17 @@ before 28 Nov 2026 have no plant on file and show only to all-plant users.
 - **Cross-site protection:** a `POST`, `PUT`, `PATCH` or `DELETE` whose `Origin` is not the web app's
   (`WEB_BASE_URL`) answers 403. Use `http://localhost:5173` consistently (not `127.0.0.1`).
 
+### 8.25 Biometric punch log and accounting export
+- **Punch log** (HR, `hr.manage`): `POST /api/v1/hr/attendance/punch-log` with `{csv: "<file text>",
+  employee_column, time_column, date_column?, direction_column?, time_format?, source?, dry_run?}`. The
+  column names are those in the device's own file (any case; `,` `;` tab or `|` separated). Send
+  `dry_run: true` first and show the `preview` with `rejected`, `unknown_employees` and `unmatched_out`,
+  then send it again to load. Loading a file twice changes nothing; days entered by hand are kept
+  (`kept_manual`). Rule `attendanceMaxShiftHours` (16).
+- **Accounting export** (`fin.voucher`): `GET /api/v1/finance/export/vouchers?unit_id=&date_from=&date_to=
+  &format=csv|tally&party_ledgers=true` downloads the plant's posted vouchers (reversals included) as CSV
+  or Tally XML; at most one year and 50,000 lines.
+
 ## 9. Every endpoint
 
 Generated from the code (`python apps/api/scripts/endpoint_inventory.py`). "Needs" is the permission
@@ -636,6 +647,7 @@ or module the caller must have; "signed in" means any signed-in person with an E
 | POST | `/api/v1/finance/bills/{bill_id}/cancel` | `fin.bill` |
 | POST | `/api/v1/finance/bills/{bill_id}/submit` | `fin.bill` |
 | GET | `/api/v1/finance/consolidation` | module `finance` |
+| GET | `/api/v1/finance/export/vouchers` | `fin.voucher` |
 | GET | `/api/v1/finance/costing/lots/{prod_lot_id}` | module `finance` |
 | PUT | `/api/v1/finance/costing/standard/{item_id}` | `fin.voucher` |
 | GET | `/api/v1/finance/customers/{customer_id}/statement` | module `finance` |
@@ -710,6 +722,7 @@ or module the caller must have; "signed in" means any signed-in person with an E
 | GET | `/api/v1/hr/attendance` | module `hr` |
 | POST | `/api/v1/hr/attendance` | `hr.manage` |
 | POST | `/api/v1/hr/attendance/import` | `hr.manage` |
+| POST | `/api/v1/hr/attendance/punch-log` | `hr.manage` |
 | GET | `/api/v1/hr/attendance/summary` | module `hr` |
 | GET | `/api/v1/hr/employees` | module `hr` |
 | POST | `/api/v1/hr/employees` | `hr.manage` |

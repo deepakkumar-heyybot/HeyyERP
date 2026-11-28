@@ -11,6 +11,7 @@ from heyyerp_api.finance.assets import router as assets_router
 from heyyerp_api.finance.bills import router as bills_router
 from heyyerp_api.finance.consolidation import router as consolidation_router
 from heyyerp_api.finance.costing import router as costing_router
+from heyyerp_api.finance.export import router as finance_export_router
 from heyyerp_api.finance.gst import router as gst_router
 from heyyerp_api.finance.journals import router as journals_router
 from heyyerp_api.finance.payments import router as payments_router
@@ -25,6 +26,7 @@ from heyyerp_api.hr.calendar import router as calendar_router
 from heyyerp_api.hr.employees import router as employees_router
 from heyyerp_api.hr.kaizen import router as kaizen_router
 from heyyerp_api.hr.leave import router as leave_router
+from heyyerp_api.hr.punches import router as punches_router
 from heyyerp_api.inventory.counts import router as counts_router
 from heyyerp_api.inventory.grn import router as grn_router
 from heyyerp_api.inventory.issues import router as issues_router
@@ -124,6 +126,8 @@ api_router.include_router(breakdowns_router)
 api_router.include_router(employees_router)
 api_router.include_router(leave_router)
 api_router.include_router(attendance_router)
+api_router.include_router(punches_router)
+api_router.include_router(finance_export_router)
 api_router.include_router(appraisals_router)
 api_router.include_router(kaizen_router)
 api_router.include_router(calendar_router)
