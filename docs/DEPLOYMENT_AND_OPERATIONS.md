@@ -65,6 +65,17 @@ it cannot read ERP business data or change the schema. `npm run db:migrate` stil
 4. Deploy the new API image (one instance at a time if there are several), then auth and web.
 5. Smoke test (section 8). Watch the logs and the job monitor for 30 minutes.
 
+**Revisions `0041` and `0042` with the new sign-in service need, in this order:** back up;
+`alembic upgrade head`; in `apps/auth` run `npm install` and **`npm run db:migrate`** (adds the
+`terminal` and `pin` tables and two session columns; **sign-in fails without it**); run
+`python -m heyyerp_api.cli auth-grants` again; `pip install -e .` for the API (new package
+`anthropic`); restart both services. Optional, each off until set: `MAILBOX_PROVIDER=imap` with
+`IMAP_*` (API); `MICROSOFT_*` or `GOOGLE_*` (auth) and `SSO_SATISFIES_MFA` (API, only if the provider
+enforces a second factor); `AI_PROVIDER=anthropic` with `ANTHROPIC_API_KEY` (API) **plus** the company
+rule `aiAssistant`. Before switching AI on, the company must accept in writing where the provider
+processes the data: BRD 9.4 asks for data to stay in India. `PIN_IDLE_MINUTES` (10) and
+`PIN_SHIFT_HOURS` (12) are auth settings.
+
 **Revision `0040` (GST on inter-unit invoices) needs:** back up; `alembic upgrade head`; restart the
 API. No seed run. Invoices raised earlier keep no tax lines and cannot get an e-invoice (cancel and
 raise again).

@@ -5,7 +5,9 @@ the same column names so the API's real queries run. Sign-in itself is faked (a 
 organization membership), but the ERP profile, roles, permissions and tenant isolation are real.
 """
 
+import asyncio
 import json
+import sys
 from collections.abc import Callable, Iterator
 from uuid import UUID, uuid4
 
@@ -62,6 +64,12 @@ def api_database() -> Iterator[dict[str, str]]:
     drop_database(API_DB, API_ROLE)
 
 
+# Each TestClient opens and closes its own event loop. On Windows, closing the default (proactor)
+# loop can wait for ever on a connection's unfinished I/O, which hung whole test runs. The selector
+# loop closes cleanly. The server itself keeps one loop for its lifetime and is not changed.
+LOOP = {"loop_factory": asyncio.SelectorEventLoop} if sys.platform == "win32" else {}
+
+
 @pytest.fixture
 def make_client(
     api_database: dict[str, str], monkeypatch: pytest.MonkeyPatch
@@ -106,7 +114,7 @@ def make_client(
         app.dependency_overrides[security.current_auth_session] = lambda: {
             "user": user, "session": {"method": method}}
         app.dependency_overrides[security.current_membership] = lambda: ("org-1", ("MEMBER",))
-        client = TestClient(app)
+        client = TestClient(app, backend_options=LOOP)
         client.__enter__()
         clients.append(client)
         return client

@@ -9,7 +9,7 @@ single document a frontend developer needs to start building screens against the
 |---|---|
 | Backend built | Phases 0 to 11 and most of Phase 12: sign-in security, organization and master data, approvals (with delegation and links), product engineering, procurement, inventory, manufacturing, quality, sales and dispatch, finance (accounts, bills, payments, receivables, GST, TDS, costing, fixed assets, consolidation), maintenance, HR, kaizen, reports, notifications, e-invoice and e-way bill, invoice printing |
 | Not built yet | Payroll and recruitment (BRD phase 2); mailbox watcher, barcode labels, AI copilot and OCR (section 11) |
-| API size | 449 endpoints under `/api/v1`, all documented live at `<API URL>/api/v1/docs` (Swagger) |
+| API size | 466 endpoints under `/api/v1`, all documented live at `<API URL>/api/v1/docs` (Swagger) |
 | Database | PostgreSQL, 36 migrations (`0001` to `0036`), row-level security on every tenant table |
 | Tests | 514 automated tests; regression guards fail if an endpoint or permission changes by accident |
 | Web app | `apps/web` has only the sign-in, sign-up, password reset and 2FA screens. Everything else is yours to build. A short hand-over with the build order is in `docs/FRONTEND_HANDOVER.md` |
@@ -570,6 +570,49 @@ MSME open and overdue amounts. Rules `ratingWindowDays`, `ratingGraceDays`, `rat
 otherwise 422. The invoice now has `lines`, `tax_amount` and `irn_status`. E-invoice and e-way bill
 work as on customer invoices: `GET .../{id}/einvoice`, `POST .../{id}/irn`, `/irn/cancel`, `/ewb`,
 `/ewb/vehicle`, `/ewb/cancel` (the sending plant raises them).
+
+### 8.28 Stock ageing, OEE, cash purchase, bulk approval, late suppliers
+- **Ageing:** `GET /inventory/ageing?unit_id=&buckets=30,60,90,180` returns `labels` and, per item, a
+  quantity and value for each bucket. Near-expiry alerts arrive as notifications (rule `nearExpiryDays`).
+- **OEE:** `GET /manufacturing/oee` now returns `performance`, `oee` and `shifts_with_standard`. Add
+  `cycle_seconds` and `cavities` to the mould form and `ideal_cycle_seconds` to the machine form; without
+  them performance stays null. Above 100% means the standard is too slow.
+- **Cash purchases:** `/procurement/cash-purchases` (create: `cash.purchase`; cancel: `fin.voucher`). In a
+  plant with a chart of accounts, `expense_account_id` is required. Rule `cashLimit` (empty = no limit).
+- **Bulk approve:** `POST /approvals/bulk-approve` `{approval_ids, note?}` returns one result per item
+  (`approved`, `reason`). Only items waiting for you, with an amount below rule `bulkApproveLimit`.
+- **Late suppliers:** `GET /procurement/late-supplies?min_days_late=` returns each vendor's overdue lines
+  and a `draft_message` for the user to edit and send; the system does not send it.
+
+### 8.29 Customer schedules from the mailbox
+`/sales/mailbox`: `GET/PUT/DELETE /senders` (which address belongs to which customer; `sales.order`),
+`GET /messages` (what arrived: `PREVIEW` with `import_id`, or `UNREADABLE` with the reason),
+`POST /check` (read now; 503 until the mailbox is set up on the server). A preview is checked and applied
+on the existing schedule-import screen.
+
+### 8.30 Shop-floor PIN and company sign-in (auth service, `/api/auth`)
+- **Register a terminal** (administrator): `POST /api/v1/admin/terminals` `{name}` returns a `key`
+  **once**. On that computer call `POST /api/auth/terminal/enroll` `{key}` with credentials; it sets a
+  cookie. `GET /admin/terminals`, `POST /admin/terminals/{id}/disable`.
+- **Set a PIN** (signed in with a password): `POST /api/auth/pin/set` `{pin, password}`;
+  `POST /api/auth/pin/remove`. Codes: `PIN_NOT_ALLOWED`, `INVALID_PASSWORD`, `WEAK_PIN`.
+- **Sign in:** `POST /api/auth/pin/sign-in` `{email, pin}` on an enrolled terminal. Codes:
+  `TERMINAL_NOT_REGISTERED`, `INVALID_PIN`, `ACCOUNT_LOCKED`.
+- The session ends after 10 minutes without a request, or 12 hours. **Do not poll the API on a shop-floor
+  screen** (it would keep the session alive); on 401 go back to the PIN screen. A PIN session gets 403
+  `SIGN_IN_WITH_PASSWORD` on account changes.
+- Administrator, MD, Accounts (and anyone with money rights or a second factor) cannot use a PIN.
+- **Microsoft / Google:** only when the server has the credentials: `POST /api/auth/sign-in/social`
+  `{provider: "microsoft"|"google", callbackURL}`. Only existing users. The ERP API refuses such a
+  session for roles that need a second factor unless the server sets `SSO_SATISFIES_MFA=true`.
+
+### 8.31 AI copilot and document reading (off by default)
+- `POST /ai/ask` `{question}` (permission `ai`) returns `answer` and `used` (the reports read). It can
+  only run reports the user may run, in the user's plants.
+- `POST /ai/extract` `{kind: "bill"|"delivery_challan"|"customer_po", media_type, content_base64}`
+  (`fin.bill`, `grn.post` or `sales.order`) returns `data` and `warnings`. **Nothing is saved**: prefill
+  the normal form, show the warnings, and let the user check and submit.
+- Both answer 409 until the company switches on rule `aiAssistant`, and 503 without a server key.
 
 ## 9. Every endpoint
 
@@ -1154,6 +1197,23 @@ or module the caller must have; "signed in" means any signed-in person with an E
 | Method | Path | Needs |
 |---|---|---|
 | GET | `/api/v1/me` | signed in |
+| DELETE | `/api/v1/sales/mailbox/senders` | `sales.order` |
+| GET | `/api/v1/admin/terminals` | `admin` |
+| GET | `/api/v1/inventory/ageing` | module `inventory` |
+| GET | `/api/v1/procurement/cash-purchases` | module `procurement` |
+| GET | `/api/v1/procurement/cash-purchases/{purchase_id}` | module `procurement` |
+| GET | `/api/v1/procurement/late-supplies` | module `procurement` |
+| GET | `/api/v1/sales/mailbox/messages` | module `sales` |
+| GET | `/api/v1/sales/mailbox/senders` | module `sales` |
+| POST | `/api/v1/admin/terminals` | `admin` |
+| POST | `/api/v1/admin/terminals/{terminal_id}/disable` | `admin` |
+| POST | `/api/v1/ai/ask` | `ai` |
+| POST | `/api/v1/ai/extract` | by document kind |
+| POST | `/api/v1/approvals/bulk-approve` | signed in; own items |
+| POST | `/api/v1/procurement/cash-purchases` | `cash.purchase` |
+| POST | `/api/v1/procurement/cash-purchases/{purchase_id}/cancel` | `fin.voucher` |
+| POST | `/api/v1/sales/mailbox/check` | `sales.order` |
+| PUT | `/api/v1/sales/mailbox/senders` | `sales.order` |
 
 ## 10. Suggested order to build the screens
 
