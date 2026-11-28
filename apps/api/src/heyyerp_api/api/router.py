@@ -2,6 +2,7 @@ from fastapi import APIRouter
 
 from heyyerp_api.admin.audit import router as admin_audit_router
 from heyyerp_api.admin.roles import router as admin_roles_router
+from heyyerp_api.admin.terminals import router as terminals_router
 from heyyerp_api.admin.users import router as admin_users_router
 from heyyerp_api.api.health import router as health_router
 from heyyerp_api.api.me import router as me_router
@@ -101,6 +102,7 @@ api_router.include_router(mrp_router)
 api_router.include_router(ratings_router)
 api_router.include_router(cash_router)
 api_router.include_router(mailbox_router)
+api_router.include_router(terminals_router)
 api_router.include_router(stock_router)
 api_router.include_router(issues_router)
 api_router.include_router(transfers_router)

@@ -33,7 +33,7 @@ def connect() -> psycopg.Connection[Any]:
     url = get_settings().migration_database_url
     if not url:
         raise SystemExit("Set MIGRATION_DATABASE_URL to a role that owns the erp schema.")
-    return psycopg.connect(url.replace("+asyncpg", ""))
+    return psycopg.connect(url.replace("+asyncpg", "").replace("+psycopg", ""))
 
 
 def tenant_id_for(conn: psycopg.Connection[Any], code: str) -> str:

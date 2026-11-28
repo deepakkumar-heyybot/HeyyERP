@@ -51,6 +51,7 @@ class Principal:
     two_factor_enabled: bool
     tenant_id: UUID
     profile: Profile
+    sign_in_method: str = "password"  # "password", "pin" (shop floor) or "sso"
 
     @property
     def role(self) -> str:
@@ -213,6 +214,7 @@ async def authenticate(
         two_factor_enabled=bool(user.get("twoFactorEnabled")),
         tenant_id=mapped_tenant(),
         profile=profile,
+        sign_in_method=str((auth.get("session") or {}).get("method") or "password"),
     )
 
 
@@ -220,7 +222,14 @@ async def require_principal(
     request: Request, principal: Principal = Depends(authenticate)
 ) -> Principal:
     """Full ERP access check; use on every protected route. Sets the trusted tenant."""
-    if principal.mfa_required and not principal.two_factor_enabled:
+    # The auth service asks for the second factor only on a password sign-in, so a PIN or a
+    # company-account session must not reach a role that needs one.
+    trusted_sso = (principal.sign_in_method == "sso" and get_settings().sso_satisfies_mfa)
+    if principal.mfa_required and principal.sign_in_method != "password" and not trusted_sso:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "Your role must sign in with the password and the second factor")
+    if principal.mfa_required and not (principal.two_factor_enabled or trusted_sso):
         raise HTTPException(
             status.HTTP_403_FORBIDDEN, "Two-factor authentication is required for your role"
         )

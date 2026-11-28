@@ -27,6 +27,8 @@ class Settings(BaseSettings):
     required_org_slug: str = "v-rub-suspensions"
     # Shared with the auth service so an administrator can add people and reset passwords.
     auth_internal_token: str | None = None
+    # Turn on only if the company's Microsoft or Google sign-in itself enforces a second factor.
+    sso_satisfies_mfa: bool = False
     # Better Auth organization slug -> ERP tenant_id. Set as JSON, e.g.
     # ORG_TENANT_MAP={"v-rub-suspensions":"<tenant uuid>"}.
     # ponytail: static map; move to a DB mapping once a second tenant onboards.

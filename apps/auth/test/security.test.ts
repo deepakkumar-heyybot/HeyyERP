@@ -233,6 +233,146 @@ describe.skipIf(!ADMIN)("sign-in security", () => {
     expect((await asApi(`/users/${userId}/revoke-sessions`)).status).toBe(200);
     expect(await sessionOf(cookie)).toBeNull();
   });
+
+  // ---------------------------------------------------------------- shop-floor PIN
+  const erpPerson = async (email: string, code: string) => {
+    await signUp(email);
+    const userId = (await pool.query(`SELECT id FROM auth."user" WHERE email = $1`, [email])).rows[0].id;
+    const role = (await pool.query(
+      `INSERT INTO erp.role(tenant_id, code, name) VALUES ($1, $2, $2)
+       ON CONFLICT (tenant_id, code) DO UPDATE SET name = EXCLUDED.name RETURNING role_id`, [tenant, code])).rows[0].role_id;
+    await pool.query(
+      "INSERT INTO erp.app_user(tenant_id, auth_subject, role_id, display_name, email) VALUES ($1,$2,$3,'P',$4)",
+      [tenant, userId, role, email]);
+    return { userId: userId as string, cookie: cookieOf(await signIn(email)) };
+  };
+  const terminal = async (name = "Press shop 1") => {
+    const made = await (await asApi("/terminals", { name })).json();
+    const enrolled = await call("/terminal/enroll", { key: made.key });
+    expect(enrolled.status).toBe(200);
+    return { id: made.terminal_id as string, key: made.key as string, cookie: cookieOf(enrolled) };
+  };
+  const pinIn = (email: string, pin: string, cookie?: string) => call("/pin/sign-in", { email, pin }, cookie);
+  const PIN = "482915";
+
+  it("finds a person's role with the service's limited database login, not only as a superuser", async () => {
+    const me = await erpPerson("limited@vrub.example", "STORES");
+    const api = resolve(__dirname, "../../api");
+    const python = resolve(api, process.platform === "win32" ? ".venv/Scripts/python.exe" : ".venv/bin/python");
+    execFileSync(process.env.API_PYTHON ?? python, ["-m", "heyyerp_api.cli", "auth-grants"], {
+      cwd: api, stdio: "pipe",
+      env: {
+        ...process.env, DATABASE_URL: urlFor(DB).replace("postgresql://", "postgresql+asyncpg://"),
+        MIGRATION_DATABASE_URL: urlFor(DB).replace("postgresql://", "postgresql+psycopg://"),
+      },
+    });
+    const login = "heyyerp_auth_limited_test";
+    await admin(`DROP ROLE IF EXISTS ${login}`);
+    await admin(`CREATE ROLE ${login} LOGIN PASSWORD 'only-for-this-local-test' NOSUPERUSER NOBYPASSRLS IN ROLE heyyerp_auth_rw`);
+    const url = new URL(urlFor(DB));
+    url.username = login;
+    url.password = "only-for-this-local-test";
+    const limited = new pg.Pool({ connectionString: url.toString() });
+    try {
+      const { erpRole } = await import("../src/audit.js");
+      expect(await erpRole(limited, "v-rub-suspensions", me.userId)).toBe("STORES");
+      expect(await erpRole(limited, "v-rub-suspensions", "nobody")).toBeUndefined();
+    } finally {
+      await limited.end();
+      await admin(`DROP ROLE IF EXISTS ${login}`);
+    }
+  }, 120_000);
+
+  it("signs in with a PIN only on a registered terminal", async () => {
+    const email = "operator@vrub.example";
+    const me = await erpPerson(email, "OPERATOR");
+    for (const weak of ["111111", "123456", "654321", "121212", "12345", "abcdef"]) {
+      expect((await call("/pin/set", { pin: weak, password: PASSWORD }, me.cookie)).status).toBe(400);
+    }
+    expect((await call("/pin/set", { pin: PIN, password: "wrong-password-123" }, me.cookie)).status).toBe(401);
+    expect((await call("/pin/set", { pin: PIN, password: PASSWORD }, me.cookie)).status).toBe(200);
+    const stored = (await pool.query(`SELECT hash FROM auth."pin" WHERE "userId" = $1`, [me.userId])).rows[0].hash;
+    expect(stored).toMatch(/^\$argon2id\$/);
+    expect((await pinIn(email, PIN)).status).toBe(403); // an ordinary computer
+    expect((await call("/terminal/enroll", { key: "x".repeat(32) })).status).toBe(403);
+    const press = await terminal();
+    const signed = await pinIn(email, PIN, press.cookie);
+    expect(signed.status).toBe(200);
+    const session = await sessionOf(cookieOf(signed));
+    expect(session.session.method).toBe("pin");
+    expect((await sessionOf(me.cookie)).session.method).toBe("password");
+    expect(await events(email)).toEqual(expect.arrayContaining(["auth.pin_set", "auth.sign_in"]));
+  });
+
+  it("ends a PIN session after ten idle minutes, a shift, or when the terminal is disabled", async () => {
+    const email = "idle@vrub.example";
+    const me = await erpPerson(email, "OPERATOR");
+    await call("/pin/set", { pin: PIN, password: PASSWORD }, me.cookie);
+    const press = await terminal("Press shop 2");
+    const cookie = cookieOf(await pinIn(email, PIN, press.cookie));
+    const minutesLeft = async () => Number((await pool.query(
+      `SELECT extract(epoch FROM "expiresAt" - now()) / 60 AS m FROM auth.session WHERE "userId" = $1 AND method = 'pin'`,
+      [me.userId])).rows[0]?.m ?? -1);
+    expect(await minutesLeft()).toBeGreaterThan(9);
+    expect(await minutesLeft()).toBeLessThanOrEqual(10);
+    await pool.query(`UPDATE auth.session SET "expiresAt" = now() + interval '2 minutes' WHERE method = 'pin' AND "userId" = $1`, [me.userId]);
+    expect((await sessionOf(cookie))?.user?.email).toBe(email); // used in time: ten minutes again
+    expect(await minutesLeft()).toBeGreaterThan(9);
+    await pool.query(`UPDATE auth.session SET "expiresAt" = now() - interval '1 second' WHERE method = 'pin' AND "userId" = $1`, [me.userId]);
+    expect(await sessionOf(cookie)).toBeNull(); // left alone too long
+    const long = cookieOf(await pinIn(email, PIN, press.cookie));
+    await pool.query(`UPDATE auth.session SET "createdAt" = now() - interval '13 hours' WHERE method = 'pin' AND "userId" = $1`, [me.userId]);
+    expect(await sessionOf(long)).toBeNull(); // the shift is over
+    const last = cookieOf(await pinIn(email, PIN, press.cookie));
+    expect((await asApi(`/terminals/${press.id}/disable`)).status).toBe(200);
+    expect(await sessionOf(last)).toBeNull();
+    expect((await pinIn(email, PIN, press.cookie)).status).toBe(403);
+  });
+
+  it("locks wrong PINs and never lets a PIN change the account", async () => {
+    const email = "pinlock@vrub.example";
+    const me = await erpPerson(email, "OPERATOR");
+    await call("/pin/set", { pin: PIN, password: PASSWORD }, me.cookie);
+    const press = await terminal("Press shop 3");
+    const cookie = cookieOf(await pinIn(email, PIN, press.cookie));
+    for (const path of ["/change-password", "/two-factor/enable", "/update-user"]) {
+      const refused = await call(path, { currentPassword: PASSWORD, newPassword: PASSWORD, password: PASSWORD, name: "X" }, cookie);
+      expect(refused.status).toBe(403);
+    }
+    for (let i = 0; i < 5; i++) expect((await pinIn(email, "999000", press.cookie)).status).toBe(401);
+    expect((await pinIn(email, PIN, press.cookie)).status).toBe(403);
+    expect((await signIn(email)).status).toBe(200); // the password still works
+    expect(await events(email)).toContain("auth.locked");
+  });
+
+  it("refuses a PIN to Administrator, MD, Accounts, second-factor users and strangers", async () => {
+    const press = await terminal("Press shop 4");
+    for (const code of ["ADMIN", "MD", "ACCOUNTS"]) {
+      const boss = await erpPerson(`pin-${code.toLowerCase()}@vrub.example`, code);
+      expect((await call("/pin/set", { pin: PIN, password: PASSWORD }, boss.cookie)).status).toBe(403);
+    }
+    const email = "promoted@vrub.example";
+    const me = await erpPerson(email, "OPERATOR");
+    await call("/pin/set", { pin: PIN, password: PASSWORD }, me.cookie);
+    await pool.query(`UPDATE auth."user" SET "twoFactorEnabled" = true WHERE id = $1`, [me.userId]);
+    expect((await pinIn(email, PIN, press.cookie)).status).toBe(401);
+    expect((await pinIn("stranger@vrub.example", PIN, press.cookie)).status).toBe(401);
+  });
+});
+
+describe("SSO settings", () => {
+  it("offers a provider only with its credentials, for existing people and one company", async () => {
+    const { socialProviders, isSsoPath } = await import("../src/sso.js");
+    expect(socialProviders({})).toEqual({});
+    const google = socialProviders({ GOOGLE_CLIENT_ID: "a", GOOGLE_CLIENT_SECRET: "b", GOOGLE_HOSTED_DOMAIN: "vrub.example" });
+    expect(google.google).toMatchObject({ disableSignUp: true, hd: "vrub.example" });
+    const both = { MICROSOFT_CLIENT_ID: "a", MICROSOFT_CLIENT_SECRET: "b" };
+    expect(() => socialProviders(both)).toThrow(/tenant/);
+    expect(() => socialProviders({ ...both, MICROSOFT_TENANT_ID: "common" })).toThrow(/tenant/);
+    expect(socialProviders({ ...both, MICROSOFT_TENANT_ID: "11111111-2222" }).microsoft).toMatchObject({ disableSignUp: true });
+    expect(["/callback/google", "/sign-in/social"].every(isSsoPath)).toBe(true);
+    expect(["/sign-in/email", "/pin/sign-in", undefined].some(isSsoPath)).toBe(false);
+  });
 });
 
 /** The six-digit code an authenticator app would show for a base32 secret. */

@@ -85,6 +85,7 @@ def make_client(
         subject: str | None = None,
         unit_ids: list[UUID | str] | None = None,
         provision: bool = True,
+        method: str = "password",
     ) -> TestClient:
         """provision=False signs in as an account whose ERP profile already exists."""
         # Each TestClient runs its own event loop, so it needs its own connection pool.
@@ -102,7 +103,8 @@ def make_client(
                         "values (%s,%s,%s)", (TENANT_A, user_id, unit_id))
         user = {"id": subject, "email": "t@vrub.example", "emailVerified": True,
                 "twoFactorEnabled": two_factor}
-        app.dependency_overrides[security.current_auth_session] = lambda: {"user": user}
+        app.dependency_overrides[security.current_auth_session] = lambda: {
+            "user": user, "session": {"method": method}}
         app.dependency_overrides[security.current_membership] = lambda: ("org-1", ("MEMBER",))
         client = TestClient(app)
         client.__enter__()

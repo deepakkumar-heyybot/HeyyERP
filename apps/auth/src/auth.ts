@@ -7,6 +7,8 @@ import { auditor } from "./audit.js";
 import { lockout, securityPlugin } from "./guard.js";
 import { sendAuthEmail } from "./mailer.js";
 import { hashPassword, verifyPassword } from "./password.js";
+import { shopFloorPlugin } from "./shopfloor.js";
+import { isSsoPath, socialProviders } from "./sso.js";
 
 const required = (key: string, fallback?: string) => {
   const value = process.env[key] ?? fallback;
@@ -53,6 +55,8 @@ export const auth = betterAuth({
       // Only someone who reads this mailbox gets here: the address is theirs, and any lock ends.
       await pool.query('UPDATE auth."user" SET "emailVerified" = true WHERE id = $1', [user.id]);
       await lockout(pool).clear(user.email.toLowerCase());
+      await lockout(pool).clear(`pin:${user.email.toLowerCase()}`);
+      await pool.query('DELETE FROM auth."pin" WHERE "userId" = $1', [user.id]); // a new PIN is set again
       await record("auth.password_reset", { userId: user.id, email: user.email }, { by: "link" });
     },
     resetPasswordTokenExpiresIn: 600,
@@ -76,6 +80,16 @@ export const auth = betterAuth({
       html: `<p>Verify your email address within 10 minutes.</p><p><a href="${url}">Verify email</a></p>`,
     }),
   },
+  socialProviders: socialProviders(),
+  // A provider's verified address joins the account the administrator made for it.
+  account: { accountLinking: { enabled: true, trustedProviders: ["microsoft", "google"] } },
+  session: {
+    additionalFields: {
+      // How the person signed in ("password", "pin" or "sso"): the ERP API reads it.
+      method: { type: "string", required: false, defaultValue: "password", input: false },
+      terminalId: { type: "string", required: false, input: false },
+    },
+  },
   plugins: [
     organization({
       allowUserToCreateOrganization: false,
@@ -92,12 +106,26 @@ export const auth = betterAuth({
       },
     }),
     twoFactor({ issuer: "heyyERP · V-Rub Suspensions", backupCodeOptions: { amount: 10, length: 10 } }),
+    shopFloorPlugin(pool, record),
     // Last: its checks run after the second-factor plugin has said whether the person is in.
     securityPlugin(pool, record),
   ],
-  databaseHooks: skipEmailVerification
-    ? { user: { create: { before: async (user) => ({ data: { ...user, emailVerified: true } }) } } }
-    : undefined,
+  databaseHooks: {
+    ...(skipEmailVerification
+      ? { user: { create: { before: async (user) => ({ data: { ...user, emailVerified: true } }) } } }
+      : {}),
+    session: {
+      create: {
+        before: async (session, context) =>
+          isSsoPath(context?.path) ? { data: { ...session, method: "sso" } } : undefined,
+        after: async (session, context) => {
+          if (!isSsoPath(context?.path)) return;
+          const found = await context!.context.internalAdapter.findUserById(session.userId);
+          if (found) await record("auth.sign_in", { userId: found.id, email: found.email }, { method: "sso" });
+        },
+      },
+    },
+  },
   rateLimit: {
     enabled: process.env.NODE_ENV !== "test", // the tests make many requests from one place
     window: 60,

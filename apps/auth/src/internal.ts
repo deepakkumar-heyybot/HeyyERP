@@ -7,6 +7,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { Hono } from "hono";
 import type { auditor } from "./audit.js";
 import type { AuthInstance } from "./auth.js";
+import { keyHash, newTerminalKey } from "./shopfloor.js";
 
 const digest = (value: string) => createHash("sha256").update(value).digest();
 
@@ -72,6 +73,39 @@ export function internalRoutes(auth: AuthInstance, record: ReturnType<typeof aud
     const ctx = await auth.$context;
     await ctx.internalAdapter.deleteUserSessions(context.req.param("id"));
     return context.json({ revoked: true });
+  });
+
+  // Shop-floor terminals. The key is returned once; only its hash is kept.
+  app.post("/terminals", async (context) => {
+    const body = (await context.req.json().catch(() => ({}))) as { name?: string };
+    const name = String(body.name ?? "").trim();
+    if (name.length < 2 || name.length > 80) return context.json({ error: "A terminal needs a name" }, 400);
+    const ctx = await auth.$context;
+    const key = newTerminalKey();
+    const made = await ctx.adapter.create<Record<string, unknown>, { id: string }>({
+      model: "terminal", data: { name, keyHash: keyHash(key), active: true, createdAt: new Date() },
+    });
+    return context.json({ terminal_id: made.id, name, key }, 201);
+  });
+
+  app.post("/terminals/list", async (context) => {
+    const ctx = await auth.$context;
+    const found = await ctx.adapter.findMany<{ id: string; name: string; active: boolean; createdAt: Date }>({
+      model: "terminal", sortBy: { field: "createdAt", direction: "desc" }, limit: 200,
+    });
+    return context.json({
+      terminals: found.map((t) => ({ terminal_id: t.id, name: t.name, active: t.active, created_at: t.createdAt })),
+    });
+  });
+
+  app.post("/terminals/:id/disable", async (context) => {
+    const ctx = await auth.$context;
+    const id = context.req.param("id");
+    const found = await ctx.adapter.findOne({ model: "terminal", where: [{ field: "id", value: id }] });
+    if (!found) return context.json({ error: "Not found" }, 404);
+    await ctx.adapter.update({ model: "terminal", where: [{ field: "id", value: id }], update: { active: false } });
+    await ctx.adapter.deleteMany({ model: "session", where: [{ field: "terminalId", value: id }] });
+    return context.json({ disabled: true });
   });
 
   return app;
