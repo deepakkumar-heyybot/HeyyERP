@@ -44,6 +44,7 @@ from heyyerp_api.manufacturing.equipment import router as equipment_router
 from heyyerp_api.manufacturing.mrp import router as mrp_router
 from heyyerp_api.manufacturing.orders import router as work_orders_router
 from heyyerp_api.manufacturing.shopfloor import router as shopfloor_router
+from heyyerp_api.manufacturing.voice import router as voice_router
 from heyyerp_api.masters.org import router as org_router
 from heyyerp_api.masters.parties import router as parties_router
 from heyyerp_api.masters.reference import router as reference_router
@@ -60,6 +61,8 @@ from heyyerp_api.quality.holds import router as holds_router
 from heyyerp_api.quality.inspections import router as inspections_router
 from heyyerp_api.quality.instruments import router as instruments_router
 from heyyerp_api.quality.ncr import router as ncr_router
+from heyyerp_api.quality.ppap import router as ppap_router
+from heyyerp_api.quality.spc import router as spc_router
 from heyyerp_api.reports.api import router as reports_router
 from heyyerp_api.sales.challans import router as challans_router
 from heyyerp_api.sales.dispatch import router as dispatch_router
@@ -105,6 +108,9 @@ api_router.include_router(cash_router)
 api_router.include_router(mailbox_router)
 api_router.include_router(terminals_router)
 api_router.include_router(ai_router)
+api_router.include_router(ppap_router)
+api_router.include_router(spc_router)
+api_router.include_router(voice_router)
 api_router.include_router(stock_router)
 api_router.include_router(issues_router)
 api_router.include_router(transfers_router)

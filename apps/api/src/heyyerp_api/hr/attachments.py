@@ -22,7 +22,7 @@ from heyyerp_api.masters.common import Ctx, Strict, audit, not_found, one, requi
 from heyyerp_api.security import has_permission
 
 router = APIRouter(prefix="/attachments", tags=["attachments"])
-EntityType = Literal["kaizen", "breakdown"]
+EntityType = Literal["kaizen", "breakdown", "ppap_element"]
 SIGNATURES = {"image/png": (b"\x89PNG\r\n\x1a\n",), "image/jpeg": (b"\xff\xd8\xff",),
               "image/webp": (b"RIFF",), "application/pdf": (b"%PDF-",)}
 MAX_FILES = 10
@@ -58,6 +58,19 @@ META_SQL = (
 async def record_access(ctx: Ctx, kind: str, entity_id: UUID, *, change: bool) -> None:
     """Refuse (404 or 403) unless the user may see the record, or may change it when asked."""
     mine = ctx.principal.profile.app_user_id
+    if kind == "ppap_element":
+        if "quality" not in ctx.principal.profile.modules:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Your role has no access to quality")
+        row = await one(ctx, "SELECT p.status FROM erp.ppap_element e JOIN erp.ppap p ON "
+                        "p.ppap_id = e.ppap_id WHERE e.element_id = :id", {"id": entity_id})
+        if row is None:
+            raise not_found("PPAP element")
+        if change and not has_permission(ctx.principal, "qa.approve"):
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Quality attaches PPAP documents")
+        if change and row["status"] not in ("OPEN", "REJECTED", "INTERIM"):
+            raise HTTPException(status.HTTP_409_CONFLICT,
+                                f"The PPAP is {str(row['status']).lower()}")
+        return
     if kind == "kaizen":
         row = await one(ctx, "SELECT unit_id, submitter_id FROM erp.kaizen WHERE kaizen_id = :id",
                         {"id": entity_id})
@@ -146,8 +159,8 @@ async def remove(attachment_id: UUID, ctx: Ctx = Depends(signed_in)) -> Attachme
     await record_access(ctx, row["entity_type"], row["entity_id"], change=True)
     mine = await one(ctx, "SELECT uploaded_by FROM erp.attachment WHERE attachment_id = :id",
                      {"id": attachment_id})
-    manager = has_permission(ctx.principal, "kaizen.manage" if row["entity_type"] == "kaizen"
-                             else "mnt")
+    managers = {"kaizen": "kaizen.manage", "breakdown": "mnt", "ppap_element": "qa.approve"}
+    manager = has_permission(ctx.principal, managers[row["entity_type"]])
     assert mine is not None
     if mine["uploaded_by"] != ctx.principal.profile.app_user_id and not manager:
         raise HTTPException(status.HTTP_403_FORBIDDEN,
