@@ -551,6 +551,26 @@
    "default": "PRO_RATA_DAYS",
    "rule": "DEFAULT"
   },
+  "labelWidthMm": {
+   "kind": "int",
+   "default": 100,
+   "rule": "DEFAULT"
+  },
+  "labelHeightMm": {
+   "kind": "int",
+   "default": 50,
+   "rule": "DEFAULT"
+  },
+  "labelDpi": {
+   "kind": "int",
+   "default": 203,
+   "rule": "DEFAULT"
+  },
+  "scanIssueOrder": {
+   "kind": "enum",
+   "default": "ENFORCE",
+   "rule": "DEFAULT"
+  },
   "assetDisposalApproval": {
    "kind": "enum",
    "default": "SALE",

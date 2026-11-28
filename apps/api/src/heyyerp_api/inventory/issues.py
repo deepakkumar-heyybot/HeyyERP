@@ -45,6 +45,7 @@ Qty = Field(gt=0, le=Decimal(1_000_000_000), max_digits=18, decimal_places=3)
 class LineIn(Strict):
     item_id: UUID
     quantity: Decimal = Qty
+    lot_id: UUID | None = None  # a scanned lot: issue exactly this one
 
 
 class ReservationRef(Strict):
@@ -224,6 +225,48 @@ async def plan_issue(body: PlanIn, ctx: Ctx = Depends(issue_stock_permission)) -
                 lines=lines)
 
 
+# ------------------------------------------------------------------ scanned lots
+async def in_issue_order(
+    ctx: Ctx, store_id: UUID, rule: str, lines: list[LineIn]
+) -> list[LineIn]:
+    """Scanned lines of one item are taken in the order the issue rule would take them."""
+    rank: dict[UUID, tuple[Any, ...]] = {}
+    for item_id in sorted({ln.item_id for ln in lines}, key=str):
+        for lot in await candidates(ctx, store_id, item_id, lock=True):
+            rank[lot["lot_id"]] = order_key(rule, lot)
+    missing = [ln for ln in lines if ln.lot_id not in rank]
+    if missing:
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            "A scanned lot has no stock of that item in this store")
+    return sorted(lines, key=lambda ln: (str(ln.item_id), rank[ln.lot_id]))  # type: ignore[index]
+
+
+async def check_scanned(
+    ctx: Ctx, store_id: UUID, rule: str, line: LineIn, item_code: str
+) -> UUID:
+    """The scanned lot, if it may be issued now."""
+    lots = await candidates(ctx, store_id, line.item_id, lock=True)
+    lot = next(x for x in lots if x["lot_id"] == line.lot_id)
+    if lot["status"] != "AVAILABLE" or lot["expired"]:
+        state = "expired" if lot["expired"] else str(lot["status"]).lower().replace("_", " ")
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            f"Lot {lot['lot_no']} is {state} and cannot be issued")
+    if line.quantity > lot["available"]:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"Lot {lot['lot_no']} has {lot['available']} of {item_code} to issue")
+    if await rules.get_value(ctx, "scanIssueOrder") == "ENFORCE":
+        picks, _, _ = choose(lots, lot["available"], rule)
+        first = picks[0]
+        if order_key(rule, first)[:-1] < order_key(rule, lot)[:-1]:  # the lot number never decides
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                f"Issue lot {first['lot_no']} first: the {rule} rule takes it before "
+                f"{lot['lot_no']}")
+    found: UUID = lot["lot_id"]
+    return found
+
+
 # ------------------------------------------------------------------ post an issue
 async def issue(ctx: Ctx, body: IssueIn) -> UUID:
     """Take the stock. Everything or nothing: a shortfall on any line refuses the whole issue."""
@@ -232,7 +275,16 @@ async def issue(ctx: Ctx, body: IssueIn) -> UUID:
         raise HTTPException(422, "The store is inactive")
     rule = await rules.get_value(ctx, "issueRule")
     wanted = sorted(body.lines, key=lambda ln: str(ln.item_id))  # fixed lock order
-    items = await items_by_id(ctx, [ln.item_id for ln in wanted])
+    scanned = [ln for ln in wanted if ln.lot_id is not None]
+    if scanned and (len(scanned) != len(wanted) or body.use_reservation is not None):
+        raise HTTPException(422, "Name the lot on every line or on none, without a reservation")
+    if scanned:
+        if len({ln.lot_id for ln in wanted}) != len(wanted):
+            raise HTTPException(422, "Each lot may appear only once")
+        items = await items_by_id(ctx, list({ln.item_id for ln in wanted}))
+        wanted = await in_issue_order(ctx, body.store_id, rule, wanted)
+    else:
+        items = await items_by_id(ctx, [ln.item_id for ln in wanted])
     number = await next_number(ctx, "issue")
     created = await one(
         ctx,
@@ -261,6 +313,10 @@ async def issue(ctx: Ctx, body: IssueIn) -> UUID:
     for line in wanted:
         need = line.quantity
         item = items[line.item_id]
+        if line.lot_id is not None:
+            await take(await check_scanned(ctx, body.store_id, rule, line, item["code"]),
+                       line.item_id, need, False)
+            continue
         if body.use_reservation is not None:
             held = await rows(
                 ctx,

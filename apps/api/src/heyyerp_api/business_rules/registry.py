@@ -86,6 +86,15 @@ SETTINGS: tuple[SettingDef, ...] = (
                "the day it is put to use (PRO_RATA_DAYS), the whole month it was put to use "
                "(FULL_MONTH) or the month after (NEXT_MONTH)", "DEFAULT",
                options=("PRO_RATA_DAYS", "FULL_MONTH", "NEXT_MONTH")),
+    SettingDef("labelWidthMm", "int", 100, "Barcode label width in millimetres", "DEFAULT",
+               minimum=50, maximum=150),
+    SettingDef("labelHeightMm", "int", 50, "Barcode label height in millimetres", "DEFAULT",
+               minimum=40, maximum=150),
+    SettingDef("labelDpi", "int", 203, "Label printer resolution (Zebra: usually 203 or 300)",
+               "DEFAULT", minimum=150, maximum=600),
+    SettingDef("scanIssueOrder", "enum", "ENFORCE", "Issuing a scanned lot: ENFORCE the issue "
+               "rule (an earlier lot must go first) or let the storekeeper take ANY usable lot",
+               "DEFAULT", options=("ENFORCE", "ANY")),
     SettingDef("assetDisposalApproval", "enum", "SALE", "Which asset disposals need approval "
                "first: SALE (sold for money), ALL (also scrapped for nothing) or OFF",
                "DEFAULT", options=("SALE", "ALL", "OFF")),

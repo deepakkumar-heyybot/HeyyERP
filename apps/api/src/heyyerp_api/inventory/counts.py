@@ -55,6 +55,12 @@ class CountedIn(Strict):
     lines: list[CountedLine] = Field(min_length=1, max_length=2000)
 
 
+class ScanIn(Strict):
+    code: str = Field(min_length=1, max_length=80)
+    counted_qty: Decimal = Field(ge=0, le=Decimal(1_000_000_000), max_digits=18, decimal_places=3)
+    item_id: UUID | None = None  # only when two items in the store share the lot number
+
+
 class CountLine(BaseModel):
     count_line_id: UUID
     item_id: UUID
@@ -197,6 +203,29 @@ async def enter_counts(count_id: UUID, body: CountedIn, ctx: Ctx = Depends(write
             {"q": line.counted_qty, "l": line.count_line_id, "c": count_id})
         if not done:
             raise HTTPException(422, "A line does not belong to this count")
+    result = await load(ctx, count_id)
+    assert result is not None
+    return result
+
+
+@router.post("/counts/{count_id}/scan", response_model=CountOut)
+async def count_by_scan(count_id: UUID, body: ScanIn, ctx: Ctx = Depends(write)) -> CountOut:
+    """Enter the quantity counted for the lot whose label was scanned."""
+    await require_count(ctx, count_id, "DRAFT")
+    found = await rows(
+        ctx, "SELECT l.count_line_id FROM erp.stock_count_line l JOIN erp.lot t ON "
+        "t.lot_id = l.lot_id WHERE l.count_id = :c AND (upper(t.lot_no) = :code OR l.lot_id IN "
+        "(SELECT fg_lot_id FROM erp.packing WHERE upper(label_code) = :code)) AND "
+        "(CAST(:i AS uuid) IS NULL OR t.item_id = :i)",
+        {"c": count_id, "code": body.code.strip().strip("*").strip().upper(), "i": body.item_id})
+    if not found:
+        raise not_found("Lot in this count")
+    if len(found) > 1:
+        raise HTTPException(409, "Two items share this lot number; send the item_id too")
+    await rows(
+        ctx, "UPDATE erp.stock_count_line SET counted_qty = :q, counted_at = now() WHERE "
+        "count_line_id = :l RETURNING count_line_id",
+        {"q": body.counted_qty, "l": found[0]["count_line_id"]})
     result = await load(ctx, count_id)
     assert result is not None
     return result
