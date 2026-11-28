@@ -30,6 +30,8 @@ git, chat or tickets.
 | `ORG_TENANT_MAP`, `REQUIRED_ORG_SLUG` | which company the API serves |
 | `AUTH_BASE_URL`, `WEB_BASE_URL` | public addresses; `WEB_BASE_URL` is also the only origin allowed by CORS and the base of links in messages |
 | `LOG_LEVEL` | `INFO` normally |
+| `AUTH_INTERNAL_TOKEN` **secret** | 32+ random characters, the **same** in the API and the auth service; lets an administrator add people and reset passwords. Keep the auth service's `/internal/*` routes unreachable from the internet at the proxy as well |
+| `AUTH_LOCKOUT_FAILURES`, `AUTH_LOCKOUT_MINUTES`, `ERP_TENANT_ID` | auth service: lockout (5 and 15) and the tenant for sign-in audit rows (found by the organization slug if empty) |
 | `DB_POOL_SIZE`, `DB_MAX_OVERFLOW` | connection pool, 5 and 10 by default |
 | `BACKGROUND_WORKER` | `true` on **one or more** API instances: runs notifications, SLA reminders, shift alerts and GST provider retries (a database lock makes sure only one worker works at a time) |
 | `MAIL_PROVIDER`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD` **secret**, `MAIL_FROM` | e-mail (`console` only logs) |
@@ -56,6 +58,15 @@ git, chat or tickets.
    release notes with a short maintenance window.
 4. Deploy the new API image (one instance at a time if there are several), then auth and web.
 5. Smoke test (section 8). Watch the logs and the job monitor for 30 minutes.
+
+**This release (28 Nov 2026) needs, in this order:** back up; `alembic upgrade head` (revision `0038`, the
+vendor PAN column); in `apps/auth` run `npm install` and **`npm run db:migrate`** (adds the `loginGuard`
+table; **sign-in fails without it**); set `AUTH_INTERNAL_TOKEN` in both services; restart both; then
+`python -m heyyerp_api.cli encrypt-pans --tenant v-rub-suspensions` to seal PANs stored earlier. The
+auth service's database login must be able to insert into `erp.audit_log` and read `erp.tenant`,
+`erp.app_user` and `erp.role`, or sign-ins work but are not audited (the log says so). Existing
+passwords keep working and become Argon2id at each person's next sign-in. Old code cannot read Argon2id
+or sealed PANs, so do not roll back the code without restoring the backup.
 
 ## 5. Rolling back
 
@@ -124,7 +135,7 @@ Set alerts by e-mail or WhatsApp to the administrator for: readiness failing for
 - [ ] All secrets rotated from the development values; none in git (`git log -p | grep -i password`
       returns nothing real).
 - [ ] Two-factor sign-in on for the Administrator, MD and Accounts roles (the rule is built in).
-- [ ] Password policy and any IP restrictions set as decided in S3.
+- [ ] Password policy and any IP restrictions set as decided in S3 (built: 12+ characters, Argon2id, lockout after 5 failures).
 - [ ] `approvalByLink` stays off unless V-Rub accepts approving without signing in (W2).
 - [ ] The development accounts and the test data are removed from the production database.
 - [ ] A backup was restored successfully in the last 30 days.

@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, EmailStr, Field, model_validator
 from sqlalchemy import text
 
+from heyyerp_api.admin import auth_service
 from heyyerp_api.config import get_settings
 from heyyerp_api.masters.common import (
     Ctx,
@@ -186,6 +187,50 @@ async def create_user(body: UserIn, ctx: Ctx = Depends(manage)) -> UserOut:
     return user_out(row)
 
 
+@router.post("/users/invite", response_model=UserOut, status_code=status.HTTP_201_CREATED)
+async def invite_user(body: UserIn, ctx: Ctx = Depends(manage)) -> UserOut:
+    """One step for a new person: their sign-in, V-Rub membership and ERP profile. They get a
+    one-time link by e-mail and set their own password; nobody else ever knows it."""
+    if body.display_name is None:
+        raise HTTPException(422, "Give the person's name (display_name)")
+    # Check what can be checked before an account is made for nothing.
+    if not await one(ctx, "SELECT 1 AS x FROM erp.role WHERE code = :r AND active",
+                     {"r": body.role_code.upper()}):
+        raise HTTPException(422, f"Unknown or retired role {body.role_code}")
+    if body.unit_ids and await count(
+            ctx, "SELECT count(*) FROM erp.unit WHERE unit_id = ANY(CAST(:u AS uuid[]))",
+            {"u": body.unit_ids}) != len(set(body.unit_ids)):
+        raise HTTPException(422, "A plant does not exist")
+    await auth_service.call(
+        "/users", {"email": str(body.email), "name": body.display_name})
+    return await create_user(body, ctx)
+
+
+@router.post("/users/{user_id}/reset-password", response_model=dict[str, bool])
+async def reset_password(user_id: UUID, ctx: Ctx = Depends(manage)) -> dict[str, bool]:
+    """Send the person a one-time link to set a new password, and end their sessions."""
+    row = await one(ctx, "SELECT auth_subject FROM erp.app_user WHERE user_id = :id",
+                    {"id": user_id})
+    if row is None:
+        raise not_found("User")
+    await auth_service.call(f"/users/{row['auth_subject']}/reset-password")
+    await audit(ctx, "user.password_reset", "app_user", user_id, {})
+    return {"sent": True}
+
+
+async def sign_out_everywhere(ctx: Ctx, user_id: UUID) -> bool:
+    """End the person's sign-in sessions. The ERP already refuses them on their next request,
+    so a failure here is recorded, not fatal."""
+    row = await one(ctx, "SELECT auth_subject FROM erp.app_user WHERE user_id = :id",
+                    {"id": user_id})
+    assert row is not None
+    try:
+        await auth_service.call(f"/users/{row['auth_subject']}/revoke-sessions")
+    except HTTPException:
+        return False
+    return True
+
+
 @router.patch("/users/{user_id}", response_model=UserOut)
 async def update_user(user_id: UUID, body: UserPatch, ctx: Ctx = Depends(manage)) -> UserOut:
     current = await fetch_user(ctx, user_id)
@@ -227,7 +272,10 @@ async def update_user(user_id: UUID, body: UserPatch, ctx: Ctx = Depends(manage)
         assert updated is not None
     if body.all_plants is not None or body.unit_ids is not None:
         await replace_scope(ctx, user_id, [] if body.all_plants else (body.unit_ids or []))
-    await audit(ctx, "user.update", "app_user", user_id, {"changes": changes})
+    details: dict[str, Any] = {"changes": changes}
+    if current["status"] == "ACTIVE" and new_status != "ACTIVE":
+        details["sessions_ended"] = await sign_out_everywhere(ctx, user_id)
+    await audit(ctx, "user.update", "app_user", user_id, details)
     row = await fetch_user(ctx, user_id)
     assert row is not None
     return user_out(row)

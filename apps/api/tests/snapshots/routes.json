@@ -231,6 +231,8 @@
  "POST /api/v1/admin/notifications/{notification_id}/retry",
  "POST /api/v1/admin/roles",
  "POST /api/v1/admin/users",
+ "POST /api/v1/admin/users/invite",
+ "POST /api/v1/admin/users/{user_id}/reset-password",
  "POST /api/v1/approvals",
  "POST /api/v1/approvals/delegations",
  "POST /api/v1/approvals/delegations/{delegation_id}/revoke",

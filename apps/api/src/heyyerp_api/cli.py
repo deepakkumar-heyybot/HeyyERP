@@ -2,6 +2,7 @@
 
   python -m heyyerp_api.cli seed --tenant v-rub-suspensions
   python -m heyyerp_api.cli make-admin --tenant v-rub-suspensions --email you@vrub.example
+  python -m heyyerp_api.cli encrypt-pans --tenant v-rub-suspensions
 
 make-admin needs the person to have signed up first. For the very first administrator nobody
 can invite them yet, so two explicit options exist: --join-org adds them to the V-Rub
@@ -15,6 +16,7 @@ from typing import Any
 import psycopg
 
 from heyyerp_api.config import get_settings
+from heyyerp_api.masters.parties import sealed
 from heyyerp_api.rbac.seed import apply_auth_grants, create_app_user, seed_tenant
 
 ORG_ID, ORG_NAME = "vrub", "V-Rub Suspensions"
@@ -80,6 +82,17 @@ def make_admin(
     return done
 
 
+def encrypt_pans(conn: psycopg.Connection[Any], tenant_id: str) -> int:
+    """Seal the vendor PANs still stored in the clear; safe to run again."""
+    found = conn.execute(
+        "SELECT vendor_id, pan FROM erp.vendor WHERE tenant_id = %s AND pan IS NOT NULL AND "
+        "pan NOT LIKE 'v1:%%' FOR UPDATE", (tenant_id,)).fetchall()
+    for vendor_id, pan in found:
+        conn.execute("UPDATE erp.vendor SET pan = %s WHERE vendor_id = %s",
+                     (sealed(pan, vendor_id), vendor_id))
+    return len(found)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="heyyerp_api.cli")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -92,6 +105,8 @@ def main() -> None:
                        help="add them to the V-Rub organization (first administrator only)")
     admin.add_argument("--verify-email", action="store_true",
                        help="mark their email verified (when the mail service is not set up)")
+    seal = commands.add_parser("encrypt-pans", help="Encrypt vendor PANs stored in the clear")
+    seal.add_argument("--tenant", required=True)
     args = parser.parse_args()
 
     with connect() as conn:
@@ -100,6 +115,9 @@ def main() -> None:
             seed_tenant(conn, tenant_id)
             apply_auth_grants(conn)
             print(f"Seeded roles, permissions and default approval rules for {args.tenant}.")
+            return
+        if args.command == "encrypt-pans":
+            print(f"Encrypted {encrypt_pans(conn, tenant_id)} vendor PAN(s).")
             return
         for step in make_admin(conn, tenant_id, args.email, args.join_org, args.verify_email):
             print(f"- {step}")

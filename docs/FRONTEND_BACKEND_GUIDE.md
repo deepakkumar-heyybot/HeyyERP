@@ -9,7 +9,7 @@ single document a frontend developer needs to start building screens against the
 |---|---|
 | Backend built | Phases 0 to 11 and most of Phase 12: sign-in security, organization and master data, approvals (with delegation and links), product engineering, procurement, inventory, manufacturing, quality, sales and dispatch, finance (accounts, bills, payments, receivables, GST, TDS, costing, fixed assets, consolidation), maintenance, HR, kaizen, reports, notifications, e-invoice and e-way bill, invoice printing |
 | Not built yet | Payroll and recruitment (BRD phase 2); mailbox watcher, barcode labels, AI copilot and OCR (section 11) |
-| API size | 428 endpoints under `/api/v1`, all documented live at `<API URL>/api/v1/docs` (Swagger) |
+| API size | 430 endpoints under `/api/v1`, all documented live at `<API URL>/api/v1/docs` (Swagger) |
 | Database | PostgreSQL, 36 migrations (`0001` to `0036`), row-level security on every tenant table |
 | Tests | 514 automated tests; regression guards fail if an endpoint or permission changes by accident |
 | Web app | `apps/web` has only the sign-in, sign-up, password reset and 2FA screens. Everything else is yours to build. A short hand-over with the build order is in `docs/FRONTEND_HANDOVER.md` |
@@ -495,6 +495,22 @@ approve links go only to that plant's approvers, and a delegation never widens e
 Company-wide documents (vendors, bills of material) are open to the role in every plant. Approvals made
 before 28 Nov 2026 have no plant on file and show only to all-plant users.
 
+### 8.24 Adding people, passwords and sign-in rules
+- **Add a person:** `POST /api/v1/admin/users/invite` with `{email, display_name, role_code, all_plants |
+  unit_ids, department_id?, phone?}` makes the sign-in, the V-Rub membership and the ERP profile in one
+  step. The person gets a one-time link (10 minutes) and sets their own password (12+ characters) on
+  `/reset-password`; never ask the administrator for a password. `POST /admin/users` still works for
+  someone who already signed up.
+- **Reset a password:** `POST /api/v1/admin/users/{user_id}/reset-password` sends the link and ends the
+  person's sessions. Deactivating or locking a user also ends them. Both need `admin`; 503 means the auth
+  service is unreachable or `AUTH_INTERNAL_TOKEN` is not set.
+- **Lockout:** after 5 wrong passwords sign-in answers 403 with code `ACCOUNT_LOCKED` for 15 minutes, even
+  with the right password. Show the message from the server; a password reset lifts the lock.
+- **Sign-in audit:** sign-in, failed sign-in, lockout, sign-out and password reset appear in
+  `GET /admin/audit-log` as `auth.*`.
+- **Cross-site protection:** a `POST`, `PUT`, `PATCH` or `DELETE` whose `Origin` is not the web app's
+  (`WEB_BASE_URL`) answers 403. Use `http://localhost:5173` consistently (not `127.0.0.1`).
+
 ## 9. Every endpoint
 
 Generated from the code (`python apps/api/scripts/endpoint_inventory.py`). "Needs" is the permission
@@ -518,6 +534,8 @@ or module the caller must have; "signed in" means any signed-in person with an E
 | PATCH | `/api/v1/admin/roles/{role_id}` | `admin` |
 | GET | `/api/v1/admin/users` | `admin` |
 | POST | `/api/v1/admin/users` | `admin` |
+| POST | `/api/v1/admin/users/invite` | `admin` |
+| POST | `/api/v1/admin/users/{user_id}/reset-password` | `admin` |
 | GET | `/api/v1/admin/users/{user_id}` | `admin` |
 | PATCH | `/api/v1/admin/users/{user_id}` | `admin` |
 

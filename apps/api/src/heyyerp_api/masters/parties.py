@@ -7,11 +7,12 @@ purchase orders until the Phase 3 approval workflow approves it, so the client n
 
 from decimal import Decimal
 from typing import Any, Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from heyyerp_api.crypto import decrypt, encrypt
 from heyyerp_api.masters.common import (
     Ctx,
     Page,
@@ -214,6 +215,33 @@ class VendorOut(BaseModel):
 VENDOR_COLS = "vendor_id, code, name, gstin, pan, msme_flag, payment_term_id, status"
 
 
+def pan_context(vendor_id: UUID) -> str:
+    return f"vendor-pan:{vendor_id}"
+
+
+def opened(row: dict[str, Any]) -> dict[str, Any]:
+    """The vendor row with its PAN readable (values stored before sealing are plain)."""
+    pan = row.get("pan")
+    if pan and pan.startswith("v1:"):
+        return {**row, "pan": decrypt(pan, pan_context(row["vendor_id"]))}
+    return row
+
+
+def sealed(pan: str | None, vendor_id: UUID) -> str | None:
+    return encrypt(pan, pan_context(vendor_id)) if pan else None
+
+
+def masked(values: dict[str, Any]) -> dict[str, Any]:
+    """For the audit log: it says the PAN changed, never what it is."""
+    if values.get("pan"):
+        return {**values, "pan": "******" + str(values["pan"])[-4:]}
+    return values
+
+
+def vendor_out(row: dict[str, Any]) -> "VendorOut":
+    return VendorOut(**opened(row))
+
+
 @router.get("/vendors", response_model=Page[VendorOut])
 async def list_vendors(
     vendor_status: VendorStatus | None = None,
@@ -235,7 +263,7 @@ async def list_vendors(
         "LIMIT :limit OFFSET :offset", {**params, "limit": page.limit, "offset": page.offset},
     )
     total = await count(ctx, f"SELECT count(*) FROM erp.vendor {where}", params)
-    return Page(items=[VendorOut(**i) for i in items], total=total, limit=page.limit,
+    return Page(items=[vendor_out(i) for i in items], total=total, limit=page.limit,
                 offset=page.offset)
 
 
@@ -245,23 +273,24 @@ async def get_vendor(vendor_id: UUID, ctx: Ctx = Depends(read_ctx)) -> VendorOut
                     {"id": vendor_id})
     if row is None:
         raise not_found("Vendor")
-    return VendorOut(**row)
+    return vendor_out(row)
 
 
 @router.post("/vendors", response_model=VendorOut, status_code=status.HTTP_201_CREATED)
 async def create_vendor(body: VendorIn, ctx: Ctx = Depends(manage_vendors)) -> VendorOut:
     await require_payment_term(ctx, body.payment_term_id)
+    vendor_id = uuid4()  # chosen here because the sealed PAN is bound to the record
     with db_errors("Vendor code or GSTIN"):
         row = await one(
             ctx,
-            "INSERT INTO erp.vendor(tenant_id, code, name, gstin, pan, msme_flag, "
-            "payment_term_id) VALUES (erp.current_tenant_id(), :code, :name, :gstin, :pan, "
-            f":msme_flag, :payment_term_id) RETURNING {VENDOR_COLS}",
-            body.model_dump(),
+            "INSERT INTO erp.vendor(vendor_id, tenant_id, code, name, gstin, pan, msme_flag, "
+            "payment_term_id) VALUES (:vendor_id, erp.current_tenant_id(), :code, :name, :gstin, "
+            f":pan, :msme_flag, :payment_term_id) RETURNING {VENDOR_COLS}",
+            {**body.model_dump(), "vendor_id": vendor_id, "pan": sealed(body.pan, vendor_id)},
         )
     assert row is not None
-    await audit(ctx, "vendor.create", "vendor", row["vendor_id"], body.model_dump())
-    return VendorOut(**row)
+    await audit(ctx, "vendor.create", "vendor", row["vendor_id"], masked(body.model_dump()))
+    return vendor_out(row)
 
 
 @router.patch("/vendors/{vendor_id}", response_model=VendorOut)
@@ -275,7 +304,7 @@ async def update_vendor(
     if current is None:
         raise not_found("Vendor")
     changes = body.model_dump(exclude_unset=True)
-    merged: dict[str, Any] = {**current, **changes}
+    merged: dict[str, Any] = {**opened(current), **changes}
     if merged["name"] is None or merged["msme_flag"] is None:
         raise HTTPException(422, "name and msme_flag cannot be null")
     try:
@@ -290,11 +319,11 @@ async def update_vendor(
             "UPDATE erp.vendor SET name = :name, gstin = :gstin, pan = :pan, msme_flag = "
             f":msme_flag, payment_term_id = :payment_term_id WHERE vendor_id = :id "
             f"RETURNING {VENDOR_COLS}",
-            {**merged, "id": vendor_id},
+            {**merged, "pan": sealed(merged["pan"], vendor_id), "id": vendor_id},
         )
     assert row is not None
-    await audit(ctx, "vendor.update", "vendor", vendor_id, {"changes": changes})
-    return VendorOut(**row)
+    await audit(ctx, "vendor.update", "vendor", vendor_id, {"changes": masked(changes)})
+    return vendor_out(row)
 
 
 @router.post("/vendors/{vendor_id}/deactivate", response_model=VendorOut)
@@ -313,4 +342,4 @@ async def deactivate_vendor(vendor_id: UUID, ctx: Ctx = Depends(manage_vendors))
     )
     assert row is not None
     await audit(ctx, "vendor.deactivate", "vendor", vendor_id, {"from": current["status"]})
-    return VendorOut(**row)
+    return vendor_out(row)
