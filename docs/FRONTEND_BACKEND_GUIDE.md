@@ -645,8 +645,8 @@ The administrator opens and closes access: `GET/POST /admin/portal-users`,
 session behaves like a PIN session (section 8.30). `send` answers the same for unknown numbers.
 
 ### 8.33 Running against the shared Railway development database
-From the repository folder, in two PowerShell windows: `.\scriptsun-railway.ps1 auth` and
-`.\scriptsun-railway.ps1 api` (then the web app as usual). It reads
+From the repository folder, in two PowerShell windows: `.\scripts\run-railway.ps1 auth` and
+`.\scripts\run-railway.ps1 api` (then the web app as usual). It reads
 `apps/api/.env.railway.team-api` and `.env.railway.team-auth-limited` (gitignored; ask the backend owner
 privately) for that run only; your own `.env` files stay pointed at your local database.
 **Everyone who uses this database must have the same `BETTER_AUTH_SECRET` (in `apps/auth/.env`) and the
