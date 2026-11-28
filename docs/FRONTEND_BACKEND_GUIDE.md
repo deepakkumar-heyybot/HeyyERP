@@ -644,6 +644,15 @@ The administrator opens and closes access: `GET/POST /admin/portal-users`,
 `TERMINAL_NOT_REGISTERED`, `SMS_NOT_SET_UP`, `INVALID_PHONE`, `WAIT_FOR_CODE` (429), `INVALID_CODE`. The
 session behaves like a PIN session (section 8.30). `send` answers the same for unknown numbers.
 
+### 8.33 Running against the shared Railway development database
+From the repository folder, in two PowerShell windows: `.\scriptsun-railway.ps1 auth` and
+`.\scriptsun-railway.ps1 api` (then the web app as usual). It reads
+`apps/api/.env.railway.team-api` and `.env.railway.team-auth-limited` (gitignored; ask the backend owner
+privately) for that run only; your own `.env` files stay pointed at your local database.
+**Everyone who uses this database must have the same `BETTER_AUTH_SECRET` (in `apps/auth/.env`) and the
+same `DATA_ENCRYPTION_KEY`**, or authenticator codes and encrypted bank details made by one person will
+not work for another. Never run tests, migrations or demo-data scripts against it.
+
 ## 9. Every endpoint
 
 Generated from the code (`python apps/api/scripts/endpoint_inventory.py`). "Needs" is the permission
