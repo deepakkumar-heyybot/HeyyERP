@@ -3,11 +3,14 @@
 Goods that move between two plants (two GSTINs) need an invoice and an e-way bill. This raises
 the invoice from a transfer between different plants that has been dispatched or received, valued
 at the cost that left the sending plant; one live invoice per transfer. `pending` lists the
-transfers still waiting for one. The IRN and e-way bill are recorded by people with the `gst`
-permission until the GST service provider integration (Phase 12). Needs the `gst` permission;
-reading needs the sales module.
+transfers still waiting for one. When the two plants have different GSTINs the invoice carries GST:
+one tax code for all of it, or one per item. The GST is booked (output in the sending plant, input
+credit in the receiving one) and goes into both plants' returns. The e-invoice and e-way bill are
+raised through the GST provider like a customer invoice's (gsp/api.py); numbers obtained outside
+the system can still be recorded. Needs the `gst` permission; reading needs the sales module.
 """
 
+import json
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
@@ -17,8 +20,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
 from heyyerp_api.business_rules import service as rules
-from heyyerp_api.finance.autopost import book_transfer
+from heyyerp_api.finance.autopost import book, book_transfer
 from heyyerp_api.finance.journals import ReverseIn, reverse_journal
+from heyyerp_api.gsp import service as gsp_service
 from heyyerp_api.masters.common import (
     Ctx,
     Page,
@@ -41,8 +45,24 @@ manage = requires("gst")
 read = requires_module("sales")
 
 
+class ItemTax(Strict):
+    item_id: UUID
+    tax_code_id: UUID
+
+
 class InterUnitIn(Strict):
     transfer_id: UUID
+    tax_code_id: UUID | None = None  # the rate for every item not named below
+    item_tax_codes: list[ItemTax] = Field(default_factory=list, max_length=200)
+
+
+class InvoiceLine(BaseModel):
+    item_id: UUID
+    item_code: str
+    quantity: Decimal
+    taxable_amount: Decimal
+    gst_rate: Decimal
+    tax_amount: Decimal
 
 
 class GstIn(Strict):
@@ -64,7 +84,9 @@ class InterUnitOut(BaseModel):
     status: str
     irn: str | None
     ewb_no: str | None
+    irn_status: str
     handoff_status: str
+    lines: list[InvoiceLine]
 
 
 class PendingTransfer(BaseModel):
@@ -80,6 +102,7 @@ class PendingTransfer(BaseModel):
 IU_SQL = (
     "SELECT v.inter_unit_invoice_id, v.invoice_no, v.from_unit_id, v.to_unit_id, v.transfer_id, "
     "t.transfer_no, v.issue_date, v.taxable_amount, v.tax_amount, v.status, v.irn, v.ewb_no, "
+    "v.irn_status, COALESCE(v.lines, '[]'::jsonb) AS lines, "
     "CASE WHEN v.status = 'CANCELLED' THEN 'CANCELLED' WHEN v.irn IS NULL THEN 'PENDING' ELSE "
     "'DONE' END AS handoff_status FROM erp.inter_unit_invoice v JOIN erp.stock_transfer t ON "
     "t.transfer_id = v.transfer_id"
@@ -89,6 +112,62 @@ IU_SQL = (
 def visible(ctx: Ctx, row: dict[str, Any]) -> bool:
     see = ctx.principal.may_see_unit
     return bool(see(row["from_unit_id"]) or see(row["to_unit_id"]))
+
+
+async def gst_lines(
+    ctx: Ctx, body: InterUnitIn, from_unit: UUID, to_unit: UUID
+) -> list[InvoiceLine]:
+    """The transfer by item, at the cost that left, with GST when the two GSTINs differ."""
+    found = await rows(
+        ctx, "SELECT l.item_id, i.code AS item_code, sum(l.quantity) AS quantity, "
+        "sum(l.quantity * l.unit_cost) AS value FROM erp.stock_transfer_line l JOIN erp.item i "
+        "ON i.item_id = l.item_id WHERE l.transfer_id = :id GROUP BY l.item_id, i.code "
+        "ORDER BY i.code", {"id": body.transfer_id})
+    gstins = {r["unit_id"]: (r["gstin"] or "").strip().upper() for r in await rows(
+        ctx, "SELECT unit_id, gstin FROM erp.unit WHERE unit_id IN (:a, :b)",
+        {"a": from_unit, "b": to_unit})}
+    taxable = bool(gstins[from_unit] and gstins[to_unit]
+                   and gstins[from_unit] != gstins[to_unit])
+    named = {t.item_id: t.tax_code_id for t in body.item_tax_codes}
+    if set(named) - {f["item_id"] for f in found}:
+        raise HTTPException(422, "A tax code names an item that is not in the transfer")
+    codes = {c for c in (body.tax_code_id, *named.values()) if c is not None}
+    rates = {r["tax_code_id"]: r["gst_rate"] for r in await rows(
+        ctx, "SELECT tax_code_id, gst_rate FROM erp.tax_code WHERE tax_code_id = "
+        "ANY(CAST(:ids AS uuid[]))", {"ids": list(codes)})}
+    if codes - set(rates):
+        raise HTTPException(422, "A tax code does not exist")
+    out = []
+    for line in found:
+        code = named.get(line["item_id"], body.tax_code_id)
+        if taxable and code is None:
+            raise HTTPException(
+                422, "The two plants have different GSTINs: choose the tax code for "
+                f"{line['item_code']} (one for the whole invoice, or one per item)")
+        rate = rates[code] if code is not None else Decimal(0)
+        net = money(line["value"])
+        out.append(InvoiceLine(
+            item_id=line["item_id"], item_code=line["item_code"], quantity=line["quantity"],
+            taxable_amount=net, gst_rate=rate, tax_amount=money(net * rate / 100)))
+    return out
+
+
+async def book_gst(
+    ctx: Ctx, invoice_id: UUID, number: str, from_unit: UUID, to_unit: UUID, tax: Decimal
+) -> tuple[UUID | None, UUID | None]:
+    """Output GST owed by the sender and input credit of the receiver, against the inter-unit
+    balances, in each plant that has a chart of accounts."""
+    zero = Decimal(0)
+    narration = f"GST on inter-unit invoice {number}"
+    sent = await book(
+        ctx, unit_id=from_unit, source_type="INTERUNIT_GST_OUT", source_id=invoice_id,
+        narration=narration,
+        amounts=[("INTER_UNIT_RECEIVABLE", tax, zero), ("GST_OUTPUT", zero, tax)])
+    got = await book(
+        ctx, unit_id=to_unit, source_type="INTERUNIT_GST_IN", source_id=invoice_id,
+        narration=narration,
+        amounts=[("GST_INPUT", tax, zero), ("INTER_UNIT_PAYABLE", zero, tax)])
+    return sent, got
 
 
 async def load(ctx: Ctx, invoice_id: UUID) -> InterUnitOut | None:
@@ -121,16 +200,28 @@ async def raise_invoice(body: InterUnitIn, ctx: Ctx = Depends(manage)) -> InterU
     if await one(ctx, "SELECT 1 AS x FROM erp.inter_unit_invoice WHERE transfer_id = :id AND "
                  "status <> 'CANCELLED'", {"id": body.transfer_id}):
         raise HTTPException(status.HTTP_409_CONFLICT, "This transfer already has an invoice")
+    lines = await gst_lines(ctx, body, transfer["from_unit_id"], transfer["to_unit_id"])
+    tax = sum((ln.tax_amount for ln in lines), Decimal("0.00"))
     number = await next_number(ctx, "inter_unit")
     created = await one(
         ctx, "INSERT INTO erp.inter_unit_invoice(tenant_id, from_unit_id, to_unit_id, "
-        "transfer_id, invoice_no, status, issue_date, taxable_amount, created_by) VALUES "
-        "(erp.current_tenant_id(), :f, :t, :tr, :n, 'ISSUED', CURRENT_DATE, :v, :me) "
-        "RETURNING inter_unit_invoice_id",
+        "transfer_id, invoice_no, status, issue_date, taxable_amount, tax_amount, lines, "
+        "created_by) VALUES (erp.current_tenant_id(), :f, :t, :tr, :n, 'ISSUED', CURRENT_DATE, "
+        ":v, :g, CAST(:lines AS jsonb), :me) RETURNING inter_unit_invoice_id",
         {"f": transfer["from_unit_id"], "t": transfer["to_unit_id"], "tr": body.transfer_id,
-         "n": number, "v": await transfer_value(ctx, body.transfer_id),
+         "n": number, "v": sum((ln.taxable_amount for ln in lines), Decimal("0.00")), "g": tax,
+         "lines": json.dumps([ln.model_dump(mode="json") for ln in lines]),
          "me": ctx.principal.profile.app_user_id})
     assert created is not None
+    invoice_id: UUID = created["inter_unit_invoice_id"]
+    tax_sent, tax_got = await book_gst(
+        ctx, invoice_id, number, transfer["from_unit_id"], transfer["to_unit_id"], tax)
+    await rows(ctx, "UPDATE erp.inter_unit_invoice SET from_tax_journal_id = :f, "
+               "to_tax_journal_id = :t WHERE inter_unit_invoice_id = :id RETURNING "
+               "inter_unit_invoice_id", {"f": tax_sent, "t": tax_got, "id": invoice_id})
+    if tax > 0 and await rules.get_value(ctx, "eInvoice") == "AUTO":
+        await gsp_service.enqueue(ctx, gsp_service.IRN_GENERATE, invoice_id,
+                                  reference_type="inter_unit")
     sent, got = await book_transfer(
         ctx, body.transfer_id, str(await rules.get_value(ctx, "transferScheme")),
         f"invoice {number}")
@@ -191,8 +282,9 @@ async def get_invoice(invoice_id: UUID, ctx: Ctx = Depends(read)) -> InterUnitOu
 
 async def require_issued(ctx: Ctx, invoice_id: UUID) -> dict[str, Any]:
     row = await one(
-        ctx, "SELECT inter_unit_invoice_id, invoice_no, status, irn, ewb_no, from_unit_id, "
-        "to_unit_id FROM erp.inter_unit_invoice WHERE inter_unit_invoice_id = :id FOR UPDATE",
+        ctx, "SELECT inter_unit_invoice_id, invoice_no, status, irn, irn_status, ewb_no, "
+        "from_unit_id, to_unit_id FROM erp.inter_unit_invoice WHERE "
+        "inter_unit_invoice_id = :id FOR UPDATE",
         {"id": invoice_id})
     if row is None or not visible(ctx, row):
         raise not_found("Inter-unit invoice")
@@ -205,14 +297,15 @@ async def require_issued(ctx: Ctx, invoice_id: UUID) -> dict[str, Any]:
 @router.post("/inter-unit-invoices/{invoice_id}/cancel", response_model=InterUnitOut)
 async def cancel_invoice(invoice_id: UUID, ctx: Ctx = Depends(manage)) -> InterUnitOut:
     row = await require_issued(ctx, invoice_id)
-    if row["irn"] or row["ewb_no"]:
+    if (row["irn"] and row["irn_status"] != "CANCELLED") or row["ewb_no"]:
         raise HTTPException(
             status.HTTP_409_CONFLICT,
             "An e-invoice or e-way bill is recorded; cancel it with the GST portal first")
     for journal in await rows(
-            ctx, "SELECT from_journal_id AS j FROM erp.inter_unit_invoice WHERE "
-            "inter_unit_invoice_id = :id UNION ALL SELECT to_journal_id FROM "
-            "erp.inter_unit_invoice WHERE inter_unit_invoice_id = :id", {"id": invoice_id}):
+            ctx, "SELECT x.j FROM erp.inter_unit_invoice v CROSS JOIN LATERAL (VALUES "
+            "(v.from_journal_id), (v.to_journal_id), (v.from_tax_journal_id), "
+            "(v.to_tax_journal_id)) AS x(j) WHERE v.inter_unit_invoice_id = :id",
+            {"id": invoice_id}):
         if journal["j"] is not None:
             await reverse_journal(journal["j"], ReverseIn(
                 reason=f"Inter-unit invoice {row['invoice_no']} cancelled"), ctx)

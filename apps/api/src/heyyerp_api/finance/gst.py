@@ -120,7 +120,13 @@ async def gstr1(ctx: Ctx, unit_id: UUID, first: date, after: date) -> dict[str, 
         "c.customer_id = s.customer_id WHERE s.unit_id = :u AND s.status = 'INVOICED' AND "
         "s.invoiced_at >= :a AND s.invoiced_at < :b ORDER BY s.invoice_no",
         {"u": unit_id, "a": first, "b": after})  # scrap sales are outward supplies too
-    data = data + scrap
+    inter_unit = await rows(
+        ctx, "SELECT v.invoice_no, v.issue_date, v.status, v.taxable_amount, v.tax_amount, "
+        "b.code AS customer_code, b.name AS customer_name, b.gstin FROM erp.inter_unit_invoice "
+        "v JOIN erp.unit b ON b.unit_id = v.to_unit_id WHERE v.from_unit_id = :u AND "
+        "v.lines IS NOT NULL AND v.tax_amount > 0 AND v.issue_date >= :a AND v.issue_date < :b "
+        "ORDER BY v.invoice_no", {"u": unit_id, "a": first, "b": after})
+    data = data + scrap + inter_unit  # a supply to another GSTIN of the company is outward too
     b2b: list[dict[str, Any]] = []
     b2c: list[dict[str, Any]] = []
     cancelled: list[str] = []
@@ -146,6 +152,12 @@ async def gstr1(ctx: Ctx, unit_id: UUID, first: date, after: date) -> dict[str, 
 
 async def bills_in(ctx: Ctx, unit_id: UUID, first: date, after: date) -> list[dict[str, Any]]:
     return await rows(
+        ctx, "SELECT v.inter_unit_invoice_id AS bill_id, v.invoice_no AS supplier_invoice_no, "
+        "v.issue_date AS invoice_date, v.taxable_amount, v.tax_amount, s.code AS vendor_code, "
+        "s.name AS vendor_name, s.gstin FROM erp.inter_unit_invoice v JOIN erp.unit s ON "
+        "s.unit_id = v.from_unit_id WHERE v.to_unit_id = :u AND v.status = 'ISSUED' AND "
+        "v.tax_amount > 0 AND v.issue_date >= :a AND v.issue_date < :b ORDER BY v.invoice_no",
+        {"u": unit_id, "a": first, "b": after}) + await rows(
         ctx, "SELECT b.bill_id, b.supplier_invoice_no, b.invoice_date, b.taxable_amount, "
         "b.tax_amount, v.code AS vendor_code, v.name AS vendor_name, v.gstin FROM "
         "erp.supplier_bill b JOIN erp.vendor v ON v.vendor_id = b.vendor_id WHERE b.unit_id = :u "

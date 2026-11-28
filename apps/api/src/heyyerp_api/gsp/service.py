@@ -26,16 +26,26 @@ IRN_GENERATE, IRN_CANCEL, EWB_GENERATE, EWB_CANCEL, EWB_VEHICLE = (
     "IRN_GENERATE", "IRN_CANCEL", "EWB_GENERATE", "EWB_CANCEL", "EWB_VEHICLE")
 
 
+async def target(ctx: Ctx, invoice_id: UUID) -> tuple[str, str]:
+    """The table and key of the document a GSP job is about."""
+    if await one(ctx, "SELECT 1 AS x FROM erp.inter_unit_invoice WHERE "
+                 "inter_unit_invoice_id = :id", {"id": invoice_id}):
+        return "erp.inter_unit_invoice", "inter_unit_invoice_id"
+    return "erp.customer_invoice", "invoice_id"
+
+
 async def enqueue(ctx: Ctx, operation: str, invoice_id: UUID,
-                  params: dict[str, Any] | None = None) -> UUID:
+                  params: dict[str, Any] | None = None,
+                  reference_type: str = "invoice") -> UUID:
     """Queue the operation for the invoice (the open one, if there already is one)."""
     made = await one(
         ctx, "INSERT INTO erp.integration_job(tenant_id, integration_type, operation, "
         "reference_type, reference_id, status, next_attempt_at, payload) VALUES "
-        "(erp.current_tenant_id(), 'GSP', :op, 'invoice', :id, 'QUEUED', now(), "
+        "(erp.current_tenant_id(), 'GSP', :op, :rt, :id, 'QUEUED', now(), "
         "CAST(:p AS jsonb)) ON CONFLICT (tenant_id, integration_type, operation, reference_id) "
         "WHERE status IN ('QUEUED', 'RETRY') DO NOTHING RETURNING job_id",
-        {"op": operation, "id": invoice_id, "p": json.dumps(params or {})})
+        {"op": operation, "id": invoice_id, "p": json.dumps(params or {}),
+         "rt": reference_type})
     if made is None:
         made = await one(
             ctx, "SELECT job_id FROM erp.integration_job WHERE integration_type = 'GSP' AND "
@@ -43,55 +53,57 @@ async def enqueue(ctx: Ctx, operation: str, invoice_id: UUID,
             {"op": operation, "id": invoice_id})
     assert made is not None
     if operation == IRN_GENERATE:
-        await rows(ctx, "UPDATE erp.customer_invoice SET irn_status = 'QUEUED', gsp_error = NULL "
-                   "WHERE invoice_id = :id AND irn_status IN ('NONE', 'FAILED') RETURNING "
-                   "invoice_id", {"id": invoice_id})
+        table, key = await target(ctx, invoice_id)
+        await rows(ctx, f"UPDATE {table} SET irn_status = 'QUEUED', gsp_error = NULL "
+                   f"WHERE {key} = :id AND irn_status IN ('NONE', 'FAILED') RETURNING "
+                   f"{key}", {"id": invoice_id})
     return made["job_id"]  # type: ignore[no-any-return]
 
 
 async def execute(ctx: Ctx, operation: str, invoice_id: UUID, params: dict[str, Any]) -> None:
     """Do the call and record its numbers on the invoice."""
     gsp = provider()
+    table, key = await target(ctx, invoice_id)  # both are fixed names, never user text
     if operation == IRN_GENERATE:
         result = await gsp.generate_irn(await payload.irn_payload(ctx, invoice_id))
         await rows(
-            ctx, "UPDATE erp.customer_invoice SET irn = :irn, irn_ack_no = :ack, irn_ack_date = "
-            ":d, signed_qr = :qr, irn_status = 'GENERATED', gsp_error = NULL WHERE invoice_id = "
-            ":id RETURNING invoice_id",
+            ctx, f"UPDATE {table} SET irn = :irn, irn_ack_no = :ack, irn_ack_date = "
+            ":d, signed_qr = :qr, irn_status = 'GENERATED', gsp_error = NULL WHERE "
+            f"{key} = :id RETURNING {key}",
             {"irn": result.irn, "ack": result.ack_no, "d": result.ack_date, "qr": result.signed_qr,
              "id": invoice_id})
     elif operation == EWB_GENERATE:
         out = await gsp.generate_ewb(await payload.ewb_payload(ctx, invoice_id, params))
         await rows(
-            ctx, "UPDATE erp.customer_invoice SET ewb_no = :n, ewb_valid_till = :v, ewb_vehicle_no "
+            ctx, f"UPDATE {table} SET ewb_no = :n, ewb_valid_till = :v, ewb_vehicle_no "
             "= :veh, ewb_distance_km = :km, ewb_transport_mode = :mode, gsp_error = NULL WHERE "
-            "invoice_id = :id RETURNING invoice_id",
+            f"{key} = :id RETURNING {key}",
             {"n": out.ewb_no, "v": out.valid_till, "veh": params["vehicle_no"],
              "km": params["distance_km"], "mode": params["transport_mode"], "id": invoice_id})
     elif operation == IRN_CANCEL:
-        head = await one(ctx, "SELECT irn FROM erp.customer_invoice WHERE invoice_id = :id",
+        head = await one(ctx, f"SELECT irn FROM {table} WHERE {key} = :id",
                          {"id": invoice_id})
         assert head is not None and head["irn"]
         await gsp.cancel_irn(head["irn"], params["reason"], params["remark"])
-        await rows(ctx, "UPDATE erp.customer_invoice SET irn_status = 'CANCELLED', "
-                   "irn_cancelled_at = now(), gsp_error = NULL WHERE invoice_id = :id RETURNING "
-                   "invoice_id", {"id": invoice_id})
+        await rows(ctx, f"UPDATE {table} SET irn_status = 'CANCELLED', "
+                   "irn_cancelled_at = now(), gsp_error = NULL "
+                   f"WHERE {key} = :id RETURNING {key}", {"id": invoice_id})
     elif operation == EWB_CANCEL:
-        head = await one(ctx, "SELECT ewb_no FROM erp.customer_invoice WHERE invoice_id = :id",
+        head = await one(ctx, f"SELECT ewb_no FROM {table} WHERE {key} = :id",
                          {"id": invoice_id})
         assert head is not None and head["ewb_no"]
         await gsp.cancel_ewb(head["ewb_no"], params["reason"], params["remark"])
-        await rows(ctx, "UPDATE erp.customer_invoice SET ewb_no = NULL, ewb_valid_till = NULL, "
-                   "gsp_error = NULL WHERE invoice_id = :id RETURNING invoice_id",
+        await rows(ctx, f"UPDATE {table} SET ewb_no = NULL, ewb_valid_till = NULL, "
+                   f"gsp_error = NULL WHERE {key} = :id RETURNING {key}",
                    {"id": invoice_id})
     elif operation == EWB_VEHICLE:
-        head = await one(ctx, "SELECT ewb_no FROM erp.customer_invoice WHERE invoice_id = :id",
+        head = await one(ctx, f"SELECT ewb_no FROM {table} WHERE {key} = :id",
                          {"id": invoice_id})
         assert head is not None and head["ewb_no"]
         await gsp.update_ewb_vehicle(head["ewb_no"], params["vehicle_no"], params["reason"],
                                      params["remark"])
-        await rows(ctx, "UPDATE erp.customer_invoice SET ewb_vehicle_no = :v, gsp_error = NULL "
-                   "WHERE invoice_id = :id RETURNING invoice_id",
+        await rows(ctx, f"UPDATE {table} SET ewb_vehicle_no = :v, gsp_error = NULL "
+                   f"WHERE {key} = :id RETURNING {key}",
                    {"v": params["vehicle_no"], "id": invoice_id})
     else:
         raise GspError(f"Unknown operation {operation}", retryable=False)
@@ -125,10 +137,11 @@ async def attempt(ctx: Ctx, job: dict[str, Any]) -> str:
         "make_interval(mins => LEAST(power(2, CAST(:a AS int))::int, 360)) WHERE job_id = :id "
         "RETURNING job_id", {"final": final, "a": attempts, "e": failure[:300],
                              "id": job["job_id"]})
+    table, key = await target(ctx, job["reference_id"])
     await rows(
-        ctx, "UPDATE erp.customer_invoice SET gsp_error = :e, irn_status = CASE WHEN :op = "
-        "'IRN_GENERATE' AND :final THEN 'FAILED' ELSE irn_status END WHERE invoice_id = :id "
-        "RETURNING invoice_id", {"e": failure[:300], "op": job["operation"], "final": final,
+        ctx, f"UPDATE {table} SET gsp_error = :e, irn_status = CASE WHEN :op = "
+        f"'IRN_GENERATE' AND :final THEN 'FAILED' ELSE irn_status END WHERE {key} = :id "
+        f"RETURNING {key}", {"e": failure[:300], "op": job["operation"], "final": final,
                                  "id": job["reference_id"]})
     return "FAILED" if final else "RETRY"
 

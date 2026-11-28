@@ -38,7 +38,7 @@ async def invoice_data(ctx: Ctx, invoice_id: UUID) -> dict[str, Any]:
         "erp.customer_invoice v JOIN erp.unit u ON u.unit_id = v.unit_id JOIN erp.customer c ON "
         "c.customer_id = v.customer_id WHERE v.invoice_id = :id", {"id": invoice_id})
     if head is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Invoice not found")
+        return await inter_unit_data(ctx, invoice_id)
     if head["status"] != "ISSUED":
         raise HTTPException(status.HTTP_409_CONFLICT, f"The invoice is {head['status'].lower()}")
     lines = await rows(
@@ -46,6 +46,33 @@ async def invoice_data(ctx: Ctx, invoice_id: UUID) -> dict[str, Any]:
         "i.hsn_code, m.code AS uom FROM erp.invoice_line l JOIN erp.item i ON i.item_id = "
         "l.item_id JOIN erp.uom m ON m.uom_id = i.uom_id WHERE l.invoice_id = :id "
         "ORDER BY l.invoice_line_id", {"id": invoice_id})
+    return {**head, "lines": lines}
+
+
+async def inter_unit_data(ctx: Ctx, invoice_id: UUID) -> dict[str, Any]:
+    """An inter-unit invoice in the shape of a customer invoice: one plant sells to the other."""
+    head = await one(
+        ctx, "SELECT v.invoice_no, v.issue_date, v.taxable_amount, v.tax_amount, v.status, "
+        "v.lines, v.from_unit_id AS unit_id, s.gstin AS s_gstin, s.name AS s_name, "
+        "s.address_line AS s_addr, s.city AS s_city, s.pincode AS s_pin, s.state_code AS "
+        "s_state, b.gstin AS b_gstin, b.name AS b_name, b.address_line AS b_addr, b.city AS "
+        "b_city, b.pincode AS b_pin FROM erp.inter_unit_invoice v JOIN erp.unit s ON "
+        "s.unit_id = v.from_unit_id JOIN erp.unit b ON b.unit_id = v.to_unit_id WHERE "
+        "v.inter_unit_invoice_id = :id", {"id": invoice_id})
+    if head is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Invoice not found")
+    if head["status"] != "ISSUED":
+        raise HTTPException(status.HTTP_409_CONFLICT, f"The invoice is {head['status'].lower()}")
+    items = {str(r["item_id"]): r for r in await rows(
+        ctx, "SELECT i.item_id, i.code, i.name, i.hsn_code, m.code AS uom FROM erp.item i JOIN "
+        "erp.uom m ON m.uom_id = i.uom_id WHERE i.item_id = ANY(CAST(:ids AS uuid[]))",
+        {"ids": [ln["item_id"] for ln in head["lines"] or []]})}
+    lines = []
+    for ln in head.pop("lines") or []:
+        quantity, taxable = Decimal(ln["quantity"]), Decimal(ln["taxable_amount"])
+        lines.append({**items[ln["item_id"]], "quantity": quantity, "taxable_amount": taxable,
+                      "tax_amount": Decimal(ln["tax_amount"]),
+                      "unit_price": taxable / quantity})
     return {**head, "lines": lines}
 
 
