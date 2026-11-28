@@ -9,7 +9,7 @@ single document a frontend developer needs to start building screens against the
 |---|---|
 | Backend built | Phases 0 to 11 and most of Phase 12: sign-in security, organization and master data, approvals (with delegation and links), product engineering, procurement, inventory, manufacturing, quality, sales and dispatch, finance (accounts, bills, payments, receivables, GST, TDS, costing, fixed assets, consolidation), maintenance, HR, kaizen, reports, notifications, e-invoice and e-way bill, invoice printing |
 | Not built yet | Payroll and recruitment (BRD phase 2); mailbox watcher, barcode labels, AI copilot and OCR (section 11) |
-| API size | 466 endpoints under `/api/v1`, all documented live at `<API URL>/api/v1/docs` (Swagger) |
+| API size | 487 endpoints under `/api/v1`, all documented live at `<API URL>/api/v1/docs` (Swagger) |
 | Database | PostgreSQL, 36 migrations (`0001` to `0036`), row-level security on every tenant table |
 | Tests | 514 automated tests; regression guards fail if an endpoint or permission changes by accident |
 | Web app | `apps/web` has only the sign-in, sign-up, password reset and 2FA screens. Everything else is yours to build. A short hand-over with the build order is in `docs/FRONTEND_HANDOVER.md` |
@@ -614,6 +614,36 @@ on the existing schedule-import screen.
   the normal form, show the warnings, and let the user check and submit.
 - Both answer 409 until the company switches on rule `aiAssistant`, and 503 without a server key.
 
+### 8.32 PPAP, SPC, voice entry, customer portal, SMS sign-in
+**PPAP** (`/quality/ppap`; change: `qa.approve`; read: module `quality`): create for a customer, part and
+revision (18 elements come with it). `POST .../elements/{no}` `{status, note?}`; documents go through
+`/attachments` with `entity_type: "ppap_element"` and the `element_id`. Then `/submit` and `/decision`
+`{decision: APPROVED|INTERIM|REJECTED, remarks}`. `overdue` and `ready` (of 18) drive the list.
+
+**SPC** (`/quality/spc`): `POST /characteristics` (plant, part, `lsl`, `usl`, `subgroup_size` 1 to 10),
+`POST /characteristics/{id}/readings` `{values}` (exactly that many), `POST /readings/{id}/exclude`
+`{reason}`, `GET /characteristics/{id}/chart`. `analysis` is null until there are two subgroups; it has
+`chart` (`XBAR_R` or `I_MR`), `points`, `centre`, `ucl`, `lcl`, the same for `spread*`, `cp`, `cpk`, `pp`,
+`ppk` and `signals`. The screen draws the chart; show `note` when limits are provisional.
+
+**Voice entry** (`mfg.entry`): turn speech into text in the browser, then
+`POST /manufacturing/shift-entries/voice` `{unit_id, text}`. It returns a **draft** (`heard`, ids, shift,
+quantities, rejects, downtime, `missing`) and saves nothing: fill the normal shift form, let the operator
+check it, then `POST /manufacturing/shift-entries`. Note: some browsers' speech recognition sends audio
+to the browser maker's servers; V-Rub's IT should accept that before it is used.
+
+**Customer portal** (a separate screen or app; sign in with the normal `/api/auth/sign-in/email`):
+`GET /portal/me`, `/portal/schedules?include_delivered=`, `/portal/dispatches`, `/portal/invoices`,
+`/portal/invoices/{id}/pdf`. A portal login gets 403 from every other endpoint, so do not call `/me`.
+The administrator opens and closes access: `GET/POST /admin/portal-users`,
+`POST /admin/portal-users/{id}/deactivate`.
+
+**Workers without e-mail:** the administrator adds them with `POST /admin/users/shop-floor`
+`{display_name, phone, role_code, all_plants | unit_ids}`. On an enrolled terminal:
+`POST /api/auth/otp/send` `{phone}` then `POST /api/auth/otp/verify` `{phone, code}`. Codes:
+`TERMINAL_NOT_REGISTERED`, `SMS_NOT_SET_UP`, `INVALID_PHONE`, `WAIT_FOR_CODE` (429), `INVALID_CODE`. The
+session behaves like a PIN session (section 8.30). `send` answers the same for unknown numbers.
+
 ## 9. Every endpoint
 
 Generated from the code (`python apps/api/scripts/endpoint_inventory.py`). "Needs" is the permission
@@ -1214,6 +1244,27 @@ or module the caller must have; "signed in" means any signed-in person with an E
 | POST | `/api/v1/procurement/cash-purchases/{purchase_id}/cancel` | `fin.voucher` |
 | POST | `/api/v1/sales/mailbox/check` | `sales.order` |
 | PUT | `/api/v1/sales/mailbox/senders` | `sales.order` |
+| GET | `/api/v1/admin/portal-users` | `admin` |
+| POST | `/api/v1/admin/portal-users` | `admin` |
+| POST | `/api/v1/admin/portal-users/{portal_user_id}/deactivate` | `admin` |
+| POST | `/api/v1/admin/users/shop-floor` | `admin` |
+| GET | `/api/v1/portal/me` | portal login |
+| GET | `/api/v1/portal/schedules` | portal login |
+| GET | `/api/v1/portal/dispatches` | portal login |
+| GET | `/api/v1/portal/invoices` | portal login |
+| GET | `/api/v1/portal/invoices/{invoice_id}/pdf` | portal login |
+| GET | `/api/v1/quality/ppap` | module `quality` |
+| GET | `/api/v1/quality/ppap/{ppap_id}` | module `quality` |
+| GET | `/api/v1/quality/spc/characteristics` | module `quality` |
+| GET | `/api/v1/quality/spc/characteristics/{characteristic_id}/chart` | module `quality` |
+| POST | `/api/v1/quality/ppap` | `qa.approve` |
+| POST | `/api/v1/quality/ppap/{ppap_id}/elements/{element_no}` | `qa.approve` |
+| POST | `/api/v1/quality/ppap/{ppap_id}/submit` | `qa.approve` |
+| POST | `/api/v1/quality/ppap/{ppap_id}/decision` | `qa.approve` |
+| POST | `/api/v1/quality/spc/characteristics` | `qa.approve` |
+| POST | `/api/v1/quality/spc/characteristics/{characteristic_id}/readings` | `qa.approve` |
+| POST | `/api/v1/quality/spc/readings/{subgroup_id}/exclude` | `qa.approve` |
+| POST | `/api/v1/manufacturing/shift-entries/voice` | `mfg.entry` |
 
 ## 10. Suggested order to build the screens
 

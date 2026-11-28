@@ -65,6 +65,12 @@ it cannot read ERP business data or change the schema. `npm run db:migrate` stil
 4. Deploy the new API image (one instance at a time if there are several), then auth and web.
 5. Smoke test (section 8). Watch the logs and the job monitor for 30 minutes.
 
+**Revisions `0043` and `0044` (PPAP, SPC, customer portal)** go in the same release as the steps
+below: `alembic upgrade head` covers them, and the one `npm run db:migrate` also adds the auth
+service's `shopPhone` and `otp` tables. SMS codes stay off until the auth service has
+`SMS_PROVIDER=http` with `SMS_URL` and `SMS_TOKEN` (it posts `{to, text}`; a relay is needed if the
+company's SMS service expects something else).
+
 **Revisions `0041` and `0042` with the new sign-in service need, in this order:** back up;
 `alembic upgrade head`; in `apps/auth` run `npm install` and **`npm run db:migrate`** (adds the
 `terminal` and `pin` tables and two session columns; **sign-in fails without it**); run
