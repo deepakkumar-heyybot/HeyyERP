@@ -65,6 +65,7 @@ from heyyerp_api.sales.imports import router as sched_imports_router
 from heyyerp_api.sales.interunit import router as interunit_router
 from heyyerp_api.sales.invoice_print import router as invoice_print_router
 from heyyerp_api.sales.invoices import router as invoices_router
+from heyyerp_api.sales.mailbox import router as mailbox_router
 from heyyerp_api.sales.orders import router as sales_orders_router
 from heyyerp_api.sales.pricing import router as pricing_router
 from heyyerp_api.sales.quotes import router as quotes_router
@@ -99,6 +100,7 @@ api_router.include_router(labels_router)
 api_router.include_router(mrp_router)
 api_router.include_router(ratings_router)
 api_router.include_router(cash_router)
+api_router.include_router(mailbox_router)
 api_router.include_router(stock_router)
 api_router.include_router(issues_router)
 api_router.include_router(transfers_router)

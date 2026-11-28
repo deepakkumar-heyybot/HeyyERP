@@ -276,25 +276,33 @@ async def load(ctx: Ctx, import_id: UUID) -> ImportOut | None:
     return summarize(import_id, head, [PreviewRow(**r) for r in data])
 
 
+async def create_preview(
+    ctx: Ctx, body: ImportIn, uploaded_by: UUID, stored_as: str | None = None
+) -> UUID:
+    """Parse, match and keep a preview (used by the upload and by the mailbox watcher)."""
+    preview = await evaluate(ctx, body.customer_id, parse(body))
+    created = await one(
+        ctx, "INSERT INTO erp.schedule_import(tenant_id, uploaded_by, source_type, status, "
+        "parsed_rows, customer_id) VALUES (erp.current_tenant_id(), :me, :t, 'PREVIEW', "
+        "CAST(:rows AS jsonb), :c) RETURNING import_id",
+        {"me": uploaded_by, "t": stored_as or body.source_type, "c": body.customer_id,
+         "rows": json.dumps([r.model_dump(mode="json") for r in preview])})
+    assert created is not None
+    found: UUID = created["import_id"]
+    return found
+
+
 @router.post("/schedule-imports", response_model=ImportOut, status_code=status.HTTP_201_CREATED)
 async def upload(body: ImportIn, ctx: Ctx = Depends(manage)) -> ImportOut:
     customer = await one(ctx, "SELECT active FROM erp.customer WHERE customer_id = :id",
                          {"id": body.customer_id})
     if customer is None or not customer["active"]:
         raise HTTPException(422, "The customer does not exist or is inactive")
-    raw_rows = parse(body)
-    preview = await evaluate(ctx, body.customer_id, raw_rows)
-    created = await one(
-        ctx, "INSERT INTO erp.schedule_import(tenant_id, uploaded_by, source_type, status, "
-        "parsed_rows, customer_id) VALUES (erp.current_tenant_id(), :me, :t, 'PREVIEW', "
-        "CAST(:rows AS jsonb), :c) RETURNING import_id",
-        {"me": ctx.principal.profile.app_user_id, "t": body.source_type, "c": body.customer_id,
-         "rows": json.dumps([r.model_dump(mode="json") for r in preview])})
-    assert created is not None
-    await audit(ctx, "schedule_import.upload", "schedule_import", created["import_id"],
-                {"rows": len(preview), "errors": sum(1 for r in preview if r.action == "ERROR")})
-    result = await load(ctx, created["import_id"])
+    import_id = await create_preview(ctx, body, ctx.principal.profile.app_user_id)
+    result = await load(ctx, import_id)
     assert result is not None
+    await audit(ctx, "schedule_import.upload", "schedule_import", import_id,
+                {"rows": result.rows_total, "errors": result.rows_error})
     return result
 
 

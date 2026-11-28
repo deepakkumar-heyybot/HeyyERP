@@ -26,6 +26,7 @@ CHANNELS = {
     "APPROVAL_DECIDED": ("IN_APP", "EMAIL"),
     "SHIFT_NO_ENTRY": ("IN_APP", "WHATSAPP"),
     "STOCK_NEAR_EXPIRY": ("IN_APP", "EMAIL"),
+    "SCHEDULE_MAIL": ("IN_APP",),
 }
 
 

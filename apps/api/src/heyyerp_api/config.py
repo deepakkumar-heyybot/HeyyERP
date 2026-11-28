@@ -34,6 +34,13 @@ class Settings(BaseSettings):
     # 32 random bytes, base64. Encrypts bank account numbers; the same key for everyone who shares
     # a database. Without it the features that store such values answer 503.
     data_encryption_key: str | None = None
+    # The sales mailbox watched for customer schedules: "off" or "imap".
+    mailbox_provider: str = "off"
+    imap_host: str | None = None
+    imap_port: int = 993
+    imap_user: str | None = None
+    imap_password: str | None = None
+    imap_folder: str = "INBOX"
     # Notifications and background jobs. "console" only logs (development and tests); the real
     # senders need their credentials here, never in the database.
     mail_provider: str = "console"  # console or smtp
