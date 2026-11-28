@@ -46,6 +46,7 @@ from heyyerp_api.masters.org import router as org_router
 from heyyerp_api.masters.parties import router as parties_router
 from heyyerp_api.masters.reference import router as reference_router
 from heyyerp_api.notify.api import router as notifications_router
+from heyyerp_api.procurement.cash import router as cash_router
 from heyyerp_api.procurement.indents import router as indents_router
 from heyyerp_api.procurement.orders import router as orders_router
 from heyyerp_api.procurement.ratings import router as ratings_router
@@ -97,6 +98,7 @@ api_router.include_router(returns_router)
 api_router.include_router(labels_router)
 api_router.include_router(mrp_router)
 api_router.include_router(ratings_router)
+api_router.include_router(cash_router)
 api_router.include_router(stock_router)
 api_router.include_router(issues_router)
 api_router.include_router(transfers_router)

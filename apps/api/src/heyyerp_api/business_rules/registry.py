@@ -86,6 +86,10 @@ SETTINGS: tuple[SettingDef, ...] = (
                "the day it is put to use (PRO_RATA_DAYS), the whole month it was put to use "
                "(FULL_MONTH) or the month after (NEXT_MONTH)", "DEFAULT",
                options=("PRO_RATA_DAYS", "FULL_MONTH", "NEXT_MONTH")),
+    SettingDef("nearExpiryDays", "int", 15, "Tell the stores about lots expiring within this "
+               "many days (0 switches the alert off)", "DEFAULT", minimum=0, maximum=365),
+    SettingDef("bulkApproveLimit", "decimal", 50000, "Items below this amount may be approved "
+               "together (0 switches bulk approval off)", "DEFAULT", minimum=0),
     SettingDef("mrpHorizonDays", "int", 30, "Material planning looks this many days ahead",
                "DEFAULT", minimum=1, maximum=365),
     SettingDef("mrpSafetyStock", "bool", True, "Material planning keeps each item's reorder level "

@@ -25,6 +25,7 @@ CHANNELS = {
     "APPROVAL_OVERDUE": ("IN_APP", "WHATSAPP", "EMAIL"),
     "APPROVAL_DECIDED": ("IN_APP", "EMAIL"),
     "SHIFT_NO_ENTRY": ("IN_APP", "WHATSAPP"),
+    "STOCK_NEAR_EXPIRY": ("IN_APP", "EMAIL"),
 }
 
 
@@ -65,6 +66,9 @@ def render(template_code: str, data: dict[str, Any]) -> tuple[str, str]:
         return (f"Shift {data.get('shift')} of {data.get('day')} has no production entry",
                 f"No production entry yet for shift {data.get('shift')} of {data.get('day')} on: "
                 f"{machines}.")
+    if kind == "STOCK_NEAR_EXPIRY":
+        return (f"{data.get('count')} lot(s) expire within {data.get('days')} days: "
+                f"{data.get('plant')}", "\n".join(data.get("lines") or []))
     return title, str(data.get("text", title))
 
 

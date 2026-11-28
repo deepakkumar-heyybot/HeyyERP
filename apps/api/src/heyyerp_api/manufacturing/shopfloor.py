@@ -5,8 +5,8 @@ A shift entry (A, B or C, per machine and work order) records good pieces, rejec
 downtime by reason; the totals are computed from the reasons. Entries for a closed month are
 refused: a month's production stays open until the business rule `lockDay` plus
 `prodLockExtraDays` (default: its last day plus one). `missing` lists the machines that ran
-recently but have no entry for a shift. OEE has availability and quality; performance needs an
-ideal cycle time, which the schema does not hold yet. Rework takes rejected pieces back into a lot
+recently but have no entry for a shift. OEE has availability, performance (from the cycle time of
+the mould or the machine) and quality. Rework takes rejected pieces back into a lot
 that is still in process. Unused raw material goes back to stores into the lot it came from.
 Shift entries need mfg.entry, rework and returns route.move.
 """
@@ -270,14 +270,20 @@ class OeeRow(BaseModel):
     good_qty: Decimal
     reject_qty: Decimal
     quality: Decimal | None
-    performance: Decimal | None  # needs an ideal cycle time, which is not recorded yet
+    performance: Decimal | None  # ideal time of the pieces made / running time
+    oee: Decimal | None  # availability x performance x quality
+    shifts_with_standard: int  # shifts with a cycle time, the ones performance is worked from
 
 
 @router.get("/oee", response_model=list[OeeRow])
 async def oee(
     date_from: date, date_to: date, unit_id: UUID | None = None, ctx: Ctx = Depends(read)
 ) -> list[OeeRow]:
-    """Availability (planned minutes less downtime) and quality (good / all pieces) per machine."""
+    """Per machine: availability (planned minutes less downtime), performance (the time the pieces
+    should have taken / the time the machine ran), quality (good / all pieces) and their product.
+    A shift's standard is its mould's cycle time shared by its cavities, or without one the
+    machine's own; shifts with neither are left out of performance. Above 100% means the
+    standard is too slow."""
     if date_to < date_from:
         raise HTTPException(422, "The end date is before the start date")
     clause, params = scope_clause(ctx, "s.unit_id")
@@ -286,22 +292,38 @@ async def oee(
         extra = " AND s.unit_id = :unit"
         params["unit"] = unit_id
     data = await rows(
-        ctx, "SELECT s.machine_id, m.code AS machine_code, count(*) AS shifts, sum(s.good_qty) AS "
-        "good_qty, sum(s.reject_qty) AS reject_qty, sum(s.downtime_minutes) AS downtime FROM "
-        "erp.shift_production s JOIN erp.machine m ON m.machine_id = s.machine_id WHERE "
-        f"s.work_date BETWEEN :a AND :b{extra}{' AND ' + clause if clause else ''} "
-        "GROUP BY s.machine_id, m.code ORDER BY m.code", {**params, "a": date_from, "b": date_to})
+        ctx, "SELECT x.machine_id, x.machine_code, count(*) AS shifts, sum(x.good_qty) AS "
+        "good_qty, sum(x.reject_qty) AS reject_qty, sum(x.downtime_minutes) AS downtime, "
+        "count(x.seconds) FILTER (WHERE x.downtime_minutes < :len) AS standard_shifts, "
+        "sum((x.good_qty + x.reject_qty) * x.seconds / 60) FILTER (WHERE x.downtime_minutes < "
+        ":len) AS ideal_minutes, sum(:len - x.downtime_minutes) FILTER (WHERE x.seconds IS NOT "
+        "NULL AND x.downtime_minutes < :len) AS run_minutes FROM (SELECT s.machine_id, m.code "
+        "AS machine_code, s.good_qty, s.reject_qty, s.downtime_minutes, "
+        "COALESCE(d.cycle_seconds / d.cavities, m.ideal_cycle_seconds) AS seconds FROM "
+        "erp.shift_production s JOIN erp.machine m ON m.machine_id = s.machine_id LEFT JOIN "
+        "erp.mould d ON d.mould_id = s.mould_id WHERE s.work_date BETWEEN :a AND "
+        f":b{extra}{' AND ' + clause if clause else ''}) x GROUP BY x.machine_id, "
+        "x.machine_code ORDER BY x.machine_code",
+        {**params, "a": date_from, "b": date_to, "len": SHIFT_MINUTES})
     out = []
     for r in data:
         planned = r["shifts"] * SHIFT_MINUTES
         total = r["good_qty"] + r["reject_qty"]
+        four = Decimal("0.0001")
+        availability = (planned - r["downtime"]) / Decimal(planned)
+        quality = r["good_qty"] / total if total else None
+        performance = (Decimal(r["ideal_minutes"]) / Decimal(r["run_minutes"])
+                       if r["run_minutes"] else None)
         out.append(OeeRow(
             machine_id=r["machine_id"], machine_code=r["machine_code"], shifts=r["shifts"],
             planned_minutes=planned, downtime_minutes=r["downtime"],
-            availability=((planned - r["downtime"]) / Decimal(planned)).quantize(Decimal("0.0001")),
+            availability=availability.quantize(four),
             good_qty=r["good_qty"], reject_qty=r["reject_qty"],
-            quality=(r["good_qty"] / total).quantize(Decimal("0.0001")) if total else None,
-            performance=None))
+            quality=quality.quantize(four) if quality is not None else None,
+            performance=performance.quantize(four) if performance is not None else None,
+            oee=(availability * performance * quality).quantize(four)
+            if performance is not None and quality is not None else None,
+            shifts_with_standard=r["standard_shifts"]))
     return out
 
 

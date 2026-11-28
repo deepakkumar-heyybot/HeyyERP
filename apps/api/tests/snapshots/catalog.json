@@ -551,6 +551,16 @@
    "default": "PRO_RATA_DAYS",
    "rule": "DEFAULT"
   },
+  "nearExpiryDays": {
+   "kind": "int",
+   "default": 15,
+   "rule": "DEFAULT"
+  },
+  "bulkApproveLimit": {
+   "kind": "decimal",
+   "default": 50000,
+   "rule": "DEFAULT"
+  },
   "mrpHorizonDays": {
    "kind": "int",
    "default": 30,
@@ -765,6 +775,7 @@
  "numbering_prefixes": {
   "batch": "BAT",
   "breakdown": "BD",
+  "cash_purchase": "CP",
   "challan": "CHL",
   "count": "CNT",
   "debit_note": "DBN",

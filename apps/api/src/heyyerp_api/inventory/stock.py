@@ -182,6 +182,84 @@ async def valuation(unit_id: UUID | None = None, ctx: Ctx = Depends(read)) -> li
                          if f["quantity"] else None) for f in found]
 
 
+class Bucket(BaseModel):
+    quantity: Decimal
+    value: Decimal
+
+
+class AgeingRow(BaseModel):
+    unit_id: UUID
+    unit_code: str
+    item_id: UUID
+    item_code: str
+    item_name: str
+    quantity: Decimal
+    value: Decimal
+    buckets: list[Bucket]  # in the order of the report's labels
+
+
+class AgeingOut(BaseModel):
+    labels: list[str]  # days since the lot was received
+    items: list[AgeingRow]
+
+
+def age_limits(text: str) -> list[int]:
+    try:
+        limits = [int(x) for x in text.split(",")]
+    except ValueError:
+        limits = []
+    if not limits or len(limits) > 8 or limits[0] < 1 or any(
+            b <= a for a, b in zip(limits, limits[1:], strict=False)):
+        raise HTTPException(422, "Give up to 8 rising numbers of days, such as 30,60,90,180")
+    return limits
+
+
+@router.get("/ageing", response_model=AgeingOut)
+async def ageing(
+    unit_id: UUID | None = None, buckets: str = Query("30,60,90,180", max_length=80),
+    ctx: Ctx = Depends(read),
+) -> AgeingOut:
+    """Stock still on hand by the age of its lot, in quantity and FIFO value (FR-INV-10). A lot
+    moved between stores keeps the day it was first received."""
+    limits = age_limits(buckets)
+    labels = [f"{0 if n == 0 else limits[n - 1] + 1}-{limit}" for n, limit in enumerate(limits)]
+    labels.append(f"over {limits[-1]}")
+    conditions = ["cl.remaining_qty > 0"]
+    params: dict[str, Any] = {}
+    clause, scope_params = scope_clause(ctx, "r.unit_id")
+    if clause:
+        conditions.append(clause)
+        params.update(scope_params)
+    if unit_id is not None:
+        conditions.append("r.unit_id = :unit")
+        params["unit"] = unit_id
+    found = await rows(
+        ctx, "SELECT r.unit_id, u.code AS unit_code, cl.item_id, i.code AS item_code, i.name AS "
+        "item_name, GREATEST(current_date - t.received_at::date, 0) AS age, "
+        "sum(cl.remaining_qty) AS quantity, sum(cl.remaining_qty * cl.unit_cost) AS value FROM "
+        "erp.cost_layer cl JOIN erp.stock_ledger r ON r.ledger_id = cl.receipt_ledger_id JOIN "
+        "erp.lot t ON t.lot_id = cl.lot_id JOIN erp.item i ON i.item_id = cl.item_id JOIN "
+        f"erp.unit u ON u.unit_id = r.unit_id WHERE {' AND '.join(conditions)} GROUP BY "
+        "r.unit_id, u.code, cl.item_id, i.code, i.name, 6 ORDER BY u.code, i.code", params)
+    out: dict[tuple[UUID, UUID], list[list[Decimal]]] = {}
+    names: dict[tuple[UUID, UUID], dict[str, Any]] = {}
+    for row in found:
+        key = (row["unit_id"], row["item_id"])
+        names[key] = row
+        slots = out.setdefault(key, [[Decimal(0), Decimal(0)] for _ in labels])
+        slot = next((n for n, limit in enumerate(limits) if row["age"] <= limit), len(limits))
+        slots[slot][0] += row["quantity"]
+        slots[slot][1] += row["value"]
+    cents = Decimal("0.01")
+    return AgeingOut(labels=labels, items=[AgeingRow(
+        **{k: names[key][k] for k in ("unit_id", "unit_code", "item_id", "item_code",
+                                      "item_name")},
+        quantity=sum((s[0] for s in slots), Decimal(0)),
+        value=sum((s[1] for s in slots), Decimal(0)).quantize(cents),
+        buckets=[Bucket(quantity=q, value=v.quantize(cents)) for q, v in slots])
+        for key, slots in out.items()])
+
+
 class ExpiringRow(BaseModel):
     lot_id: UUID
     lot_no: str

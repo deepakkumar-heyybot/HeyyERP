@@ -8,7 +8,8 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from pydantic import BaseModel, Field, model_validator
 
-from heyyerp_api.masters.common import Ctx, Page, Paging, Strict, read_ctx, requires
+from heyyerp_api.business_rules import service as rules
+from heyyerp_api.masters.common import Ctx, Page, Paging, Strict, read_ctx, requires, rows
 from heyyerp_api.workflow import engine
 
 router = APIRouter(prefix="/approvals", tags=["approvals"])
@@ -19,6 +20,17 @@ State = Literal["PENDING", "APPROVED", "REJECTED", "CANCELLED"]
 class SubmitIn(Strict):
     document_type: str = Field(min_length=1, max_length=30)
     document_id: UUID
+
+
+class BulkIn(Strict):
+    approval_ids: list[UUID] = Field(min_length=1, max_length=50)
+    note: str | None = Field(default=None, max_length=500)
+
+
+class BulkResult(BaseModel):
+    approval_id: UUID
+    approved: bool
+    reason: str | None = None
 
 
 class DecideIn(Strict):
@@ -120,3 +132,39 @@ async def decide(
     await engine.decide(ctx, approval_id, body.decision, body.note,
                         idempotency_key or f"auto:{uuid4()}", body.step)
     return ApprovalDetail(**await engine.detail(ctx, approval_id))
+
+
+@router.post("/bulk-approve", response_model=list[BulkResult])
+async def bulk_approve(body: BulkIn, ctx: Ctx = Depends(read_ctx)) -> list[BulkResult]:
+    """Approve several of the items waiting for me, each below `bulkApproveLimit` (FR-APR-02).
+    Items without an amount, at or above the limit, or not waiting for me are left for one-by-one
+    decision. Each item succeeds or fails on its own; there is no bulk rejection or override."""
+    limit = Decimal(str(await rules.get_value(ctx, "bulkApproveLimit")))
+    if limit <= 0:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Bulk approval is switched off")
+    waiting, _ = await engine.inbox(ctx, "mine", "PENDING", 1000, 0)
+    mine = {w["approval_id"] for w in waiting}
+    amounts = {r["approval_id"]: r["amount"] for r in await rows(
+        ctx, "SELECT approval_id, (route_snapshot->>'amount')::numeric AS amount FROM "
+        "erp.approval_instance WHERE approval_id = ANY(CAST(:ids AS uuid[]))",
+        {"ids": list(mine)})}
+    out = []
+    for approval_id in dict.fromkeys(body.approval_ids):
+        amount = amounts.get(approval_id)
+        if approval_id not in mine:
+            reason: str | None = "It is not waiting for you"
+        elif amount is None:
+            reason = "It has no amount; open it and decide"
+        elif amount >= limit:
+            reason = f"Its amount is not below {limit}; open it and decide"
+        else:
+            try:
+                async with ctx.session.begin_nested():  # one failure leaves the others done
+                    await engine.decide(ctx, approval_id, "APPROVE", body.note,
+                                        f"bulk:{uuid4()}")
+                reason = None
+            except HTTPException as exc:
+                reason = str(exc.detail)
+        out.append(BulkResult(approval_id=approval_id, approved=reason is None, reason=reason))
+    return out
+
