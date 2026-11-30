@@ -245,6 +245,29 @@ def test_invoice_follows_the_dispatch_with_gst_and_one_live_invoice(make_client,
     assert sales.get(f"{S}/invoices/{again.json()['invoice_id']}").status_code == 200
 
 
+def test_the_dispatch_list_can_show_only_what_still_waits_for_an_invoice(
+        make_client, api_database):
+    w = sales_world(make_client, api_database)
+    d = shipped_dispatch(make_client, api_database, w, "50")
+    sales = Fresh(make_client, "SALES")
+
+    def listed(invoiced):
+        found = sales.get(f"{S}/dispatches?so_id={w['so']['so_id']}&status=DISPATCHED"
+                          f"&invoiced={invoiced}")
+        assert found.status_code == 200, found.text
+        ids = [row["dispatch_id"] for row in found.json()["items"]]
+        assert found.json()["total"] == len(ids)
+        return ids
+
+    assert listed("false") == [d["dispatch_id"]] and listed("true") == []
+    inv = sales.post(f"{S}/dispatches/{d['dispatch_id']}/invoice").json()
+    assert listed("false") == [] and listed("true") == [d["dispatch_id"]]
+    assert sales.post(f"{S}/invoices/{inv['invoice_id']}/cancel").status_code == 200
+    assert listed("false") == [d["dispatch_id"]] and listed("true") == []  # waits again
+    every = sales.get(f"{S}/dispatches?so_id={w['so']['so_id']}").json()
+    assert every["total"] == 1  # without the filter nothing changes
+
+
 def test_a_draft_dispatch_cannot_be_invoiced_and_gst_references_are_recorded_once(
         make_client, api_database):
     w = sales_world(make_client, api_database)

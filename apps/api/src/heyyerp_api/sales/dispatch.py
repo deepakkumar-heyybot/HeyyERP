@@ -340,8 +340,9 @@ async def cancel_dispatch(dispatch_id: UUID, ctx: Ctx = Depends(manage)) -> Disp
 @router.get("/dispatches", response_model=Page[DispatchSummary])
 async def list_dispatches(
     so_id: UUID | None = None, dispatch_status: str | None = Query(None, alias="status"),
-    page: Paging = Depends(), ctx: Ctx = Depends(read),
+    invoiced: bool | None = None, page: Paging = Depends(), ctx: Ctx = Depends(read),
 ) -> Page[DispatchSummary]:
+    """invoiced=false: no live invoice yet (a cancelled one does not count)."""
     conditions: list[str] = []
     params: dict[str, Any] = {}
     clause, scope_params = scope_clause(ctx, "d.unit_id")
@@ -354,6 +355,10 @@ async def list_dispatches(
         if value is not None:
             conditions.append(text_)
             params[key] = value
+    if invoiced is not None:
+        live = ("EXISTS (SELECT 1 FROM erp.customer_invoice i "
+                "WHERE i.dispatch_id = d.dispatch_id AND i.status <> 'CANCELLED')")
+        conditions.append(live if invoiced else f"NOT {live}")
     where = (" WHERE " + " AND ".join(conditions)) if conditions else ""
     items = await rows(ctx, f"{DISPATCH_SQL}{where} ORDER BY d.dispatch_no DESC LIMIT :limit "
                        "OFFSET :offset", {**params, "limit": page.limit, "offset": page.offset})

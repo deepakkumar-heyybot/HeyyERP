@@ -4,6 +4,7 @@ import { organization, twoFactor } from "better-auth/plugins";
 import { PostgresDialect } from "kysely";
 import { Pool } from "pg";
 import { auditor } from "./audit.js";
+import { ipAddressOptions } from "./client-ip.js";
 import { lockout, securityPlugin } from "./guard.js";
 import { sendAuthEmail } from "./mailer.js";
 import { hashPassword, verifyPassword } from "./password.js";
@@ -136,6 +137,7 @@ export const auth = betterAuth({
   },
   advanced: {
     cookiePrefix: "heyyerp",
+    ipAddress: ipAddressOptions(process.env),
     useSecureCookies: process.env.NODE_ENV === "production",
     crossSubDomainCookies: { enabled: false },
   },
