@@ -186,3 +186,63 @@ Be honest with go-live: these are written but could not be exercised without the
 - The GST provider's real API (only the mock and a generic HTTP adapter exist; the exact paths follow the
   provider's document).
 - Load beyond the test suite: no load test has been run yet (it is a release-check item still to do).
+
+## 11. Demo on Railway (test data only)
+
+For showing the system with the shared development database. Not for V-Rub's real data (section 9.4
+of the BRD asks for data to stay in India) and not a substitute for sections 6, 7 and 9.
+
+Three services in the **same Railway project and region as the database**. Only `web` is public.
+It serves the frontend and passes `/api/auth/*` and `/api/v1/*` to the other two, so the browser sees
+one address and the sign-in cookie reaches the API. Separate public addresses would **not** work.
+
+| Service name | Branch | Root directory | Public domain |
+|---|---|---|---|
+| `auth` | `dev` | `/apps/auth` | no |
+| `api` | `dev` | `/apps/api` | no |
+| `web` | `Akshita-Dev` | `/apps/web` | **yes**, target port 8080 |
+
+Create `web` first and generate its domain: the other two need it (`PUBLIC` below, with `https://`,
+no trailing slash). Secrets are typed into Railway's Variables page only.
+
+| `auth` variable | Value |
+|---|---|
+| `PORT` | `3001` |
+| `AUTH_BASE_URL`, `WEB_BASE_URL` | `PUBLIC` |
+| `DATABASE_URL` | the limited **sign-in** login (`heyyerp_auth`), on the database's private host |
+| `BETTER_AUTH_SECRET` | the one already in use (a new one breaks enrolled second factors) |
+| `V_RUB_ORG_SLUG` | `v-rub-suspensions` |
+| `RESEND_SMTP_*`, `AUTH_EMAIL_FROM` | only with a mail service; without it invitations and password resets fail |
+
+Never set `AUTH_SKIP_EMAIL_VERIFICATION`: the service refuses to start in production with it.
+
+| `api` variable | Value |
+|---|---|
+| `PORT` | `8000` |
+| `DATABASE_URL` | the limited **API** login (`heyyerp_app`), `postgresql+asyncpg://`, private host |
+| `AUTH_BASE_URL` | `http://auth.railway.internal:3001` |
+| `WEB_BASE_URL` | `PUBLIC` |
+| `REQUIRED_ORG_SLUG`, `ORG_TENANT_MAP`, `DATA_ENCRYPTION_KEY` | the same values as in use now |
+
+| `web` variable | Value |
+|---|---|
+| `PORT` | `8080` |
+| `PUBLIC_URL` | `PUBLIC` (compiled into the app: redeploy after changing it) |
+| `AUTH_UPSTREAM` | `auth.railway.internal:3001` |
+| `API_UPSTREAM` | `api.railway.internal:8000` |
+
+Take the private database host and port from the database service's own variables. If `web` cannot
+reach `api` on the private network (an environment that is IPv6 only), set `HOST=::` on `api`.
+
+No migration is run by any of these services.
+
+**Check:** `PUBLIC/api/v1/health/ready` says `database: connected`; sign in at `PUBLIC`;
+`PUBLIC/api/v1/me` shows your role.
+
+**Before sharing the address:** change the database superuser password, disable or reset the test
+accounts, and give every administrator a second factor.
+
+**Tried:** the three images were built and run together in production mode behind this proxy on a
+developer's machine against the development database (sign-in, data, sign-out, and the routes that
+must stay closed). **Not tried:** Railway itself, its private network, mail, and sign-in rate limits
+behind its proxy.
