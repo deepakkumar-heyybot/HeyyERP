@@ -154,6 +154,36 @@ def test_a_throttled_auth_service_is_503_not_signed_out():
     assert err.value.status_code == 503
 
 
+def test_a_slow_answer_gets_time_but_a_service_that_is_down_is_noticed_quickly(monkeypatch):
+    seen = {}
+
+    def handler(request):
+        seen.update(request.extensions["timeout"])
+        return httpx.Response(200, json=None)
+
+    _call(handler)
+    assert seen["read"] == 20 and seen["connect"] == 5
+    monkeypatch.setenv("AUTH_TIMEOUT_SECONDS", "45")
+    get_settings.cache_clear()
+    try:
+        _call(handler)
+        assert seen["read"] == 45 and seen["connect"] == 5
+    finally:
+        get_settings.cache_clear()
+
+
+def test_the_log_says_why_the_auth_service_was_unavailable_without_the_cookie(caplog):
+    def too_slow(request):
+        raise httpx.ReadTimeout("slow", request=request)
+
+    for handler, reason in ((too_slow, "ReadTimeout"), (lambda r: httpx.Response(500), "HTTP 500"),
+                            (lambda r: httpx.Response(429), "HTTP 429")):
+        caplog.clear()
+        with caplog.at_level("WARNING", logger="heyyerp.security"), pytest.raises(HTTPException):
+            _call(handler)
+        assert reason in caplog.text and "c=1" not in caplog.text
+
+
 def test_cors_allows_only_the_web_origin_with_credentials():
     from heyyerp_api.main import app
 

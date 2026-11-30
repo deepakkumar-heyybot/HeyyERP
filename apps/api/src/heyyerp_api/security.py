@@ -7,6 +7,7 @@ Only then is request.state.tenant_id set for get_tenant_session. The tenant is n
 the client, and permissions come from the database, never from the browser.
 """
 
+import logging
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
@@ -19,6 +20,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from heyyerp_api.config import get_settings
 from heyyerp_api.db import get_session
+
+log = logging.getLogger("heyyerp.security")
 
 # BRD section 9.4. Keep in sync with MFA_REQUIRED_ROLES in src/auth-contract.ts.
 MFA_REQUIRED_ROLES = frozenset({"ADMIN", "MD", "ACCOUNTS"})
@@ -73,17 +76,22 @@ async def fetch_auth_session(
     if not cookie:
         return None
     # ponytail: one HTTP call per request; enable Better Auth cookieCache if latency matters.
+    settings = get_settings()
     async with httpx.AsyncClient(
-        base_url=get_settings().auth_base_url, timeout=5.0, transport=transport
+        base_url=settings.auth_base_url,
+        timeout=httpx.Timeout(settings.auth_timeout_seconds, connect=5.0),
+        transport=transport,
     ) as client:
         try:
             response = await client.get("/api/auth/get-session", headers={"cookie": cookie})
         except httpx.HTTPError as exc:
+            log.warning("auth service unavailable: %s", type(exc).__name__)
             raise HTTPException(
                 status.HTTP_503_SERVICE_UNAVAILABLE, "Authentication service unavailable"
             ) from exc
     if response.status_code >= 500 or response.status_code == 429:
         # Throttled or down is not the same as signed out; never report it as a 401.
+        log.warning("auth service unavailable: HTTP %s", response.status_code)
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE, "Authentication service unavailable"
         )

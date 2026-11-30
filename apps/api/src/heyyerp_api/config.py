@@ -21,6 +21,9 @@ class Settings(BaseSettings):
     db_max_overflow: int = Field(default=10, ge=0, le=100)
     log_level: str = "INFO"
     auth_base_url: str = "http://localhost:3001"
+    # How long to wait for the auth service's answer. It reads the database, which can be far away.
+    # A service that is not there at all is still noticed within 5 seconds.
+    auth_timeout_seconds: float = Field(default=20, gt=0, le=120)
     web_base_url: str = "http://localhost:5173"
     # Owner-role URL used only by Alembic (never by the API itself).
     migration_database_url: str | None = None
