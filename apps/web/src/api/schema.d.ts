@@ -22677,6 +22677,7 @@ export interface operations {
             query?: {
                 so_id?: string | null;
                 status?: string | null;
+                invoiced?: boolean | null;
                 limit?: number;
                 offset?: number;
             };

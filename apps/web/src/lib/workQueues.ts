@@ -91,8 +91,8 @@ export const WORK_QUEUES: WorkQueue[] = [
   {
     id: "dispatches-to-invoice", module: "sales", permission: "sales.dispatch", tone: "attention",
     label: (n) => `${plural(n, "dispatch", "dispatches")} shipped and waiting for an invoice`,
-    counts: [{ path: "/sales/dispatches", query: { status: "DISPATCHED" } }],
-    to: "/sales/dispatches?status=DISPATCHED",
+    counts: [{ path: "/sales/dispatches", query: { status: "DISPATCHED", invoiced: false } }],
+    to: "/sales/dispatches?status=DISPATCHED&invoiced=false",
   },
   {
     id: "schedule-imports-preview", module: "sales", permission: "sales.order", tone: "attention",
@@ -199,8 +199,8 @@ export const FLOW_STAGES: FlowStage[] = [
     counts: [{ path: "/quality/ncrs", query: { status: "OPEN" } }, { path: "/quality/ncrs", query: { status: "IN_PROGRESS" } }] },
   { id: "dispatch", label: "Dispatch", module: "sales", note: "drafts to confirm", to: "/sales/dispatches?status=DRAFT",
     counts: [{ path: "/sales/dispatches", query: { status: "DRAFT" } }] },
-  { id: "invoice", label: "Invoice", module: "sales", note: "shipped, not invoiced", to: "/sales/dispatches?status=DISPATCHED",
-    counts: [{ path: "/sales/dispatches", query: { status: "DISPATCHED" } }] },
+  { id: "invoice", label: "Invoice", module: "sales", note: "shipped, not invoiced", to: "/sales/dispatches?status=DISPATCHED&invoiced=false",
+    counts: [{ path: "/sales/dispatches", query: { status: "DISPATCHED", invoiced: false } }] },
   { id: "receipt", label: "Receipt", module: "finance", note: "receipts not applied", to: "/finance/receipts",
     counts: [{ path: "/finance/receipts", query: { unapplied: true }, plantParam: true }] },
 ];

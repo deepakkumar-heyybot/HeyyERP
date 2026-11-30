@@ -318,7 +318,7 @@ const Prices = () => (
 /* ---------------- Dispatches ---------------- */
 const Dispatches = () => (
   <T>
-    <ListPage embedded title="Dispatches" path="/sales/dispatches" filters={["so_id", "status"]}
+    <ListPage embedded title="Dispatches" path="/sales/dispatches" filters={["so_id", "status", { name: "invoiced", label: "Invoiced", kind: "bool" }]}
       columns={[{ key: "dispatch_no", label: "Dispatch" }, { key: "so_no", label: "Order" }, { key: "customer_code", label: "Customer" }, { key: "status" }, { key: "vehicle_no", label: "Vehicle" }, { key: "dispatched_at", label: "Dispatched" }]}
       rowLink={(r) => `/sales/dispatches/${r.dispatch_id}`} />
   </T>
