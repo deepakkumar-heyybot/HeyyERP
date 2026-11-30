@@ -1,0 +1,22 @@
+# Example nginx site for the heyyERP frontend (static SPA). Placeholders only — adjust server_name and paths.
+# The API and sign-in service run elsewhere; their public origins are baked in at build time
+# through VITE_API_URL and VITE_AUTH_URL.
+server {
+    listen 80;
+    server_name erp.example.com;            # placeholder
+
+    root /var/www/heyyerp-frontend/dist;    # output of `npm run build`
+    index index.html;
+
+    # Fingerprinted build assets can be cached for a long time.
+    location /assets/ {
+        try_files $uri =404;
+        add_header Cache-Control "public, max-age=31536000, immutable";
+    }
+
+    # SPA fallback: every app route (/admin/users, /inter-unit, /sign-in …) is served index.html.
+    location / {
+        try_files $uri $uri/ /index.html;
+        add_header Cache-Control "no-cache";
+    }
+}
