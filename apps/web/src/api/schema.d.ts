@@ -6436,6 +6436,11 @@ export interface components {
         /** ApprovalDetail */
         ApprovalDetail: {
             /**
+             * Submitted By Me
+             * @description True when the signed-in person raised this request; they cannot decide it.
+             */
+            submitted_by_me?: boolean;
+            /**
              * Approval Id
              * Format: uuid
              */

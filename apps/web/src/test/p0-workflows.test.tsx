@@ -44,6 +44,20 @@ describe("FE-P0-005 approval decisions", () => {
     return { fx, setCurrent: (d: ReturnType<typeof approval>) => { current = d; } };
   }
 
+  it("offers no decision on a person's own request, and says why", async () => {
+    setup(() => json({}), approval({ submitted_by_me: true }));
+    expect(await screen.findByText(/You submitted this request/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Reject" })).not.toBeInTheDocument();
+    expect(screen.queryByPlaceholderText(/Add a note/)).not.toBeInTheDocument();
+  });
+
+  it("keeps the buttons for someone else's request", async () => {
+    setup(() => json({}), approval({ submitted_by_me: false }));
+    expect(await screen.findByRole("button", { name: "Approve" })).toBeInTheDocument();
+    expect(screen.queryByText(/You submitted this request/)).not.toBeInTheDocument();
+  });
+
   it("sends the step and note that were confirmed, even if the note is edited behind the dialog", async () => {
     const { fx } = setup(() => json(approval({ status: "PENDING", current_step: 2, steps: approval().steps })));
     const note = await screen.findByPlaceholderText(/Add a note/);

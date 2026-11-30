@@ -231,6 +231,7 @@ function ApprovalRecord({ id }: { id: string }) {
             {pending ? (
               <>
                 <div className="small"><span className="muted">Waiting on step {a.current_step}:</span> <span className="strong">{a.step_label}</span>{a.step_role ? <span className="muted"> ({a.step_role})</span> : null}</div>
+                {a.submitted_by_me ? <Notice>You submitted this request, so someone else has to decide it.</Notice> : <>
                 <Notice>{a.step_role && <>This step is held by the {a.step_role} role. </>}The server checks decision eligibility, including the current assignment and delegation.</Notice>
                 {stepRoleHint(a.step_role, me.roles?.length ? me.roles : [me.role], can("approval.override")) && <Notice tone="warn">{stepRoleHint(a.step_role, me.roles?.length ? me.roles : [me.role], can("approval.override"))}</Notice>}
                 <Field label={<>Note <span className="muted" style={{ fontWeight: 400 }}>— required to reject</span></>}>
@@ -242,6 +243,7 @@ function ApprovalRecord({ id }: { id: string }) {
                   <button className="btn btn-primary" disabled={decide.isPending} onClick={() => open("APPROVE")}>Approve</button>
                 </div>
                 {!note.trim() && <span className="small muted">Rejecting needs a note.</span>}
+                </>}
               </>
             ) : <Notice tone={a.status === "APPROVED" ? "ok" : "warn"}>This approval is {a.status.toLowerCase()}.</Notice>}
           </div>
