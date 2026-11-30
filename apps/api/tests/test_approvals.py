@@ -90,6 +90,18 @@ def test_mid_value_po_waits_for_the_plant_head_only(make_client, docs):
     assert approval_id not in mine(plant_head)
 
 
+def test_an_approval_tells_the_requester_apart_so_the_screen_can_hide_the_buttons(
+        make_client, docs):
+    created = submit(make_client("PURCHASE"), docs.add(1_000_000))
+    approval_id = created.json()["approval_id"]
+    assert created.json()["submitted_by_me"] is True
+    assert make_client("PURCHASE").get(f"{A}/{approval_id}").json()["submitted_by_me"] is True
+    approver = make_client("PLANT_HEAD")
+    assert approver.get(f"{A}/{approval_id}").json()["submitted_by_me"] is False
+    done = decide(approver, approval_id)
+    assert done.status_code == 200 and done.json()["submitted_by_me"] is False
+
+
 def test_high_value_po_goes_plant_head_then_md(make_client, docs):
     doc = docs.add(3_000_000)
     approval_id = submit(make_client("PURCHASE"), doc).json()["approval_id"]

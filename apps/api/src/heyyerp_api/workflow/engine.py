@@ -428,9 +428,10 @@ async def detail(ctx: Ctx, approval_id: UUID) -> dict[str, Any]:
         "JOIN erp.app_user u ON u.user_id = a.actor_user_id "
         "WHERE a.approval_id = :id ORDER BY a.step_no", {"id": approval_id},
     )
-    snapshot = (await one(
-        ctx, "SELECT route_snapshot FROM erp.approval_instance WHERE approval_id = :id",
-        {"id": approval_id}) or {})["route_snapshot"]
+    instance = await one(
+        ctx, "SELECT route_snapshot, submitted_by FROM erp.approval_instance "
+        "WHERE approval_id = :id", {"id": approval_id}) or {}
+    snapshot = instance["route_snapshot"]
     by_step = {a["step_no"]: a for a in actions}
     steps = []
     for step in snapshot["steps"]:
@@ -447,7 +448,9 @@ async def detail(ctx: Ctx, approval_id: UUID) -> dict[str, Any]:
                       "decision": action and action["decision"],
                       "decided_at": action and action["decided_at"],
                       "note": action and action["note"]})
-    return {**with_due(row), "rule": snapshot["rule"], "steps": steps}
+    # the screen offers no decision on one's own request; decide() refuses it whatever it shows
+    mine = instance["submitted_by"] == ctx.principal.profile.app_user_id
+    return {**with_due(row), "rule": snapshot["rule"], "steps": steps, "submitted_by_me": mine}
 
 
 # ------------------------------------------------------------------ SLA reminders and escalation

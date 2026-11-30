@@ -75,6 +75,7 @@ class StepOut(BaseModel):
 class ApprovalDetail(ApprovalSummary):
     rule: str
     steps: list[StepOut]
+    submitted_by_me: bool  # the signed-in person raised it, so they cannot decide it
 
 
 class CountOut(BaseModel):
