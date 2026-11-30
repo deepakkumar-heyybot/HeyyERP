@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite --host 0.0.0.0",
     "build": "tsc -b && vite build",
+    "start": "serve -s dist -l tcp://0.0.0.0:$PORT",
     "typecheck": "tsc --noEmit",
     "api:types": "openapi-typescript ./src/api/openapi.json -o src/api/schema.d.ts",
     "test": "vitest run"
@@ -18,7 +19,8 @@
     "qrcode.react": "^4.2.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "react-router-dom": "^7.18.5"
+    "react-router-dom": "^7.18.5",
+    "serve": "14.2.8"
   },
   "devDependencies": {
     "@testing-library/jest-dom": "^7.0.1",
