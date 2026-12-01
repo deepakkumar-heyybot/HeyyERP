@@ -195,3 +195,21 @@ def test_cors_allows_only_the_web_origin_with_credentials():
     bad = client.options("/api/v1/me", headers={"Origin": "http://evil.example",
                                                "Access-Control-Request-Method": "GET"})
     assert "access-control-allow-origin" not in bad.headers
+
+
+def test_one_request_never_holds_two_database_connections(api_database, make_client):
+    """The sign-in check must give its connection back before the route takes one. When it did
+    not, as many requests at once as the pool is large each held one connection and waited for a
+    second: all of them failed after the pool's 30 second wait (seen on the live dashboard)."""
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+    from heyyerp_api import db
+
+    client = make_client("ADMIN")
+    only_one = create_async_engine(
+        db.engine.url, pool_size=1, max_overflow=0, pool_timeout=3, pool_pre_ping=True)
+    db.engine = only_one  # the next make_client points the API at a normal pool again
+    db.SessionFactory = async_sessionmaker(only_one, expire_on_commit=False, class_=AsyncSession)
+    for path in ("/api/v1/org/units", "/api/v1/me"):
+        answer = client.get(path)
+        assert answer.status_code == 200, f"{path}: {answer.status_code} {answer.text[:200]}"

@@ -192,9 +192,15 @@ async def current_profile(
     membership: tuple[str, tuple[str, ...]] | None = Depends(current_membership),
     db: AsyncSession = Depends(get_session),
 ) -> Profile | None:
-    if auth is None or membership is None:
-        return None
-    return await fetch_profile(db, mapped_tenant(), auth["user"]["id"])
+    try:
+        if auth is None or membership is None:
+            return None
+        return await fetch_profile(db, mapped_tenant(), auth["user"]["id"])
+    finally:
+        # Give the connection back before the route takes one of its own. A request that held both
+        # would deadlock the pool: as many requests at once as it is large, each waiting for a
+        # second connection that none of them lets go of.
+        await db.close()
 
 
 async def authenticate(
