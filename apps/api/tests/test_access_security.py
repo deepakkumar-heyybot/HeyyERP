@@ -92,7 +92,7 @@ def test_password_reset_and_deactivation_reach_the_auth_service(
     auth_calls.clear()
     off = Fresh(make_client, "ADMIN").patch(f"{U}/{user_id}", json={"status": "DEACTIVATED"})
     assert off.status_code == 200
-    assert auth_calls == [(f"/users/{subject}/revoke-sessions", {})]
+    assert auth_calls == [(f"/users/{subject}/suspend", {})]
     audited = sql(api_database, "select details->>'sessions_ended' from erp.audit_log where "
                   "action = 'user.update' and entity_id = %s order by audit_id desc limit 1",
                   user_id)

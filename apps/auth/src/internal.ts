@@ -3,16 +3,19 @@
 // server only: it needs the shared secret AUTH_INTERNAL_TOKEN (32 characters or more) and answers
 // "not found" without it. No password is ever chosen or seen by the administrator: the person
 // gets a one-time link and sets their own.
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { Hono } from "hono";
+import type { Pool } from "pg";
 import type { auditor } from "./audit.js";
 import type { AuthInstance } from "./auth.js";
+import { suspension } from "./guard.js";
+import { mailConfigured, sendAuthEmail, traceMail } from "./mailer.js";
 import { keyHash, newTerminalKey } from "./shopfloor.js";
 import { normalPhone } from "./sms.js";
 
 const digest = (value: string) => createHash("sha256").update(value).digest();
 
-export function internalRoutes(auth: AuthInstance, record: ReturnType<typeof auditor>) {
+export function internalRoutes(auth: AuthInstance, record: ReturnType<typeof auditor>, pool: Pool) {
   const app = new Hono();
   const web = () => process.env.WEB_BASE_URL ?? "http://localhost:5173";
 
@@ -28,6 +31,24 @@ export function internalRoutes(auth: AuthInstance, record: ReturnType<typeof aud
   const sendReset = (email: string) =>
     auth.api.requestPasswordReset({ body: { email, redirectTo: `${web()}/reset-password` } });
 
+  // An invitation link must outlive the 10 minutes of a "forgot password" link: the person may open
+  // the e-mail tomorrow. It is the same kind of one-time link, so the usual reset page takes it.
+  const INVITE_DAYS = Number(process.env.AUTH_INVITE_DAYS ?? 7);
+  const sendInvite = async (userId: string, email: string, name: string) => {
+    const ctx = await auth.$context;
+    const token = randomBytes(18).toString("base64url");
+    await ctx.internalAdapter.createVerificationValue({
+      value: userId, identifier: `reset-password:${token}`, expiresAt: new Date(Date.now() + INVITE_DAYS * 86_400_000),
+    });
+    const url = `${ctx.baseURL}/reset-password/${token}?callbackURL=${encodeURIComponent(`${web()}/reset-password`)}`;
+    await sendAuthEmail({
+      to: email,
+      subject: "You have been invited to heyyERP: set your password",
+      text: `Hello ${name}, you have been invited to heyyERP. Set your password within ${INVITE_DAYS} days: ${url}`,
+      html: `<p>Hello ${name.replace(/[<>&]/g, "")},</p><p>You have been invited to heyyERP. Use the link below within ${INVITE_DAYS} days to set your password.</p><p><a href="${url}">Set my password</a></p>`,
+    });
+  };
+
   app.post("/users", async (context) => {
     const body = (await context.req.json().catch(() => ({}))) as { email?: string; name?: string };
     const email = String(body.email ?? "").trim().toLowerCase();
@@ -39,11 +60,11 @@ export function internalRoutes(auth: AuthInstance, record: ReturnType<typeof aud
       model: "organization", where: [{ field: "slug", value: slug }],
     });
     if (!organization) return context.json({ error: `The organization ${slug} does not exist` }, 409);
-    let found = await ctx.internalAdapter.findUserByEmail(email);
+    let found = await ctx.internalAdapter.findUserByEmail(email, { includeAccounts: true });
     const created = !found;
     if (!found) {
       await ctx.internalAdapter.createUser({ email, name, emailVerified: false }, ctx as never);
-      found = await ctx.internalAdapter.findUserByEmail(email);
+      found = await ctx.internalAdapter.findUserByEmail(email, { includeAccounts: true });
     }
     if (!found) return context.json({ error: "The account could not be created" }, 500);
     const userId = found.user.id;
@@ -56,8 +77,13 @@ export function internalRoutes(auth: AuthInstance, record: ReturnType<typeof aud
         model: "member", data: { organizationId: organization.id, userId, role: "member", createdAt: new Date() },
       });
     }
-    if (created) await sendReset(email); // the link also proves the address is theirs
-    return context.json({ user_id: userId, created }, created ? 201 : 200);
+    // The link also proves the address is theirs. Send it again to someone who was invited but has
+    // not yet used it (an earlier e-mail may have failed), never to an account already in use.
+    const pending = created || !found.accounts.some((a) => a.providerId === "credential" && a.password);
+    const mail = pending ? await traceMail(() => sendInvite(userId, email, name)) : undefined;
+    return context.json({
+      user_id: userId, created, email_sent: mail?.sent ?? false, email_error: mail?.error ?? null,
+    }, created ? 201 : 200);
   });
 
   // A customer's portal login: a sign-in with no membership, so the ERP itself refuses it.
@@ -77,18 +103,44 @@ export function internalRoutes(auth: AuthInstance, record: ReturnType<typeof aud
       found = await ctx.internalAdapter.findUserByEmail(email);
     }
     if (!found) return context.json({ error: "The account could not be created" }, 500);
-    if (created) await sendReset(email);
-    return context.json({ user_id: found.user.id, created }, created ? 201 : 200);
+    const mail = created ? await traceMail(() => sendInvite(found.user.id, email, name)) : undefined;
+    return context.json({
+      user_id: found.user.id, created, email_sent: mail?.sent ?? false, email_error: mail?.error ?? null,
+    }, created ? 201 : 200);
   });
 
   app.post("/users/:id/reset-password", async (context) => {
     const ctx = await auth.$context;
     const user = await ctx.internalAdapter.findUserById(context.req.param("id"));
     if (!user) return context.json({ error: "Not found" }, 404);
-    await sendReset(user.email);
+    const mail = await traceMail(() => sendReset(user.email));
     await ctx.internalAdapter.deleteUserSessions(user.id);
-    await record("auth.password_reset", { userId: user.id, email: user.email }, { by: "administrator" });
-    return context.json({ sent: true });
+    await record("auth.password_reset", { userId: user.id, email: user.email }, { by: "administrator", email_sent: mail.sent });
+    return context.json({ sent: mail.sent, email_error: mail.error ?? null });
+  });
+
+  // Is a mail service set up at all? Says nothing about the secret itself.
+  app.get("/mail-status", (context) => context.json({ configured: mailConfigured() }));
+
+  // Suspend or restore a person's sign-in. The ERP API holds the real status; this stops the
+  // sign-in itself and ends the sessions already open.
+  app.post("/users/:id/suspend", async (context) => {
+    const ctx = await auth.$context;
+    const id = context.req.param("id");
+    if (!(await ctx.internalAdapter.findUserById(id))) return context.json({ error: "Not found" }, 404);
+    await suspension(pool).suspend(id);
+    await ctx.internalAdapter.deleteUserSessions(id);
+    await record("auth.suspended", { userId: id }, { by: "administrator" });
+    return context.json({ suspended: true });
+  });
+
+  app.post("/users/:id/unsuspend", async (context) => {
+    const ctx = await auth.$context;
+    const id = context.req.param("id");
+    if (!(await ctx.internalAdapter.findUserById(id))) return context.json({ error: "Not found" }, 404);
+    await suspension(pool).resume(id);
+    await record("auth.unsuspended", { userId: id }, { by: "administrator" });
+    return context.json({ suspended: false });
   });
 
   app.post("/users/:id/revoke-sessions", async (context) => {

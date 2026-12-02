@@ -5,7 +5,7 @@ import type { Pool, PoolClient } from "pg";
 
 export type AuthEvent =
   | "auth.sign_in" | "auth.sign_in_failed" | "auth.locked" | "auth.sign_out" | "auth.password_reset"
-  | "auth.pin_set" | "auth.pin_removed";
+  | "auth.pin_set" | "auth.pin_removed" | "auth.suspended" | "auth.unsuspended";
 
 /** The company's tenant, found by the organization's code unless ERP_TENANT_ID names it. */
 async function useTenant(client: PoolClient, organizationSlug: string): Promise<string> {

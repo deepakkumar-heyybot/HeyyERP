@@ -48,7 +48,7 @@ describe.skipIf(!ADMIN)("sign-in security", () => {
     const loaded = await import("../src/auth.js");
     auth = loaded.auth;
     pool = loaded.pool;
-    internal = (await import("../src/internal.js")).internalRoutes(auth, loaded.record);
+    internal = (await import("../src/internal.js")).internalRoutes(auth, loaded.record, loaded.pool);
     await pool.query("CREATE SCHEMA IF NOT EXISTS auth");
     await (await getMigrations(auth.options)).runMigrations();
     tenant = (await pool.query(
@@ -86,7 +86,7 @@ describe.skipIf(!ADMIN)("sign-in security", () => {
     body: JSON.stringify(body ?? {}),
   });
   const linkIn = (to: string) => {
-    const mail = [...mails].reverse().find((m) => m.to === to && m.subject.startsWith("Reset"));
+    const mail = [...mails].reverse().find((m) => m.to === to && /password/i.test(m.subject));
     return /reset-password\/([A-Za-z0-9_-]+)/.exec(mail?.text ?? "")?.[1];
   };
 
@@ -223,6 +223,59 @@ describe.skipIf(!ADMIN)("sign-in security", () => {
     expect((await signIn(email, next)).status).toBe(200);
     expect((await events(email)).filter((a) => a === "auth.password_reset").length).toBe(2);
     expect((await asApi("/users/does-not-exist/reset-password")).status).toBe(404);
+  });
+
+  it("says whether the invitation e-mail really left, and sends it again to someone who never used it", async () => {
+    const email = "again@vrub.example";
+    const first = await (await asApi("/users", { email, name: "Again Person" })).json();
+    expect(first.created).toBe(true);
+    expect(first.email_sent).toBe(true);
+    const before = mails.filter((m) => m.to === email).length;
+    const second = await (await asApi("/users", { email, name: "Again Person" })).json();
+    expect(second.created).toBe(false);
+    expect(second.email_sent).toBe(true); // still no password set: a new link goes out
+    expect(mails.filter((m) => m.to === email).length).toBe(before + 1);
+    // Once the person has a password, an invitation again sends nothing.
+    expect((await call("/reset-password", { token: linkIn(email), newPassword: PASSWORD })).status).toBe(200);
+    const third = await (await asApi("/users", { email, name: "Again Person" })).json();
+    expect(third.email_sent).toBe(false);
+  });
+
+  it("an invitation link lasts days, not the ten minutes of a forgotten-password link", async () => {
+    const email = "lasting@vrub.example";
+    await asApi("/users", { email, name: "Lasting Person" });
+    const token = linkIn(email)!;
+    const stored = await pool.query(`SELECT "expiresAt" FROM auth.verification WHERE identifier = $1`, [`reset-password:${token}`]);
+    const days = (new Date(stored.rows[0].expiresAt).getTime() - Date.now()) / 86_400_000;
+    expect(days).toBeGreaterThan(6);
+  });
+
+  it("reports a mail failure instead of looking successful", async () => {
+    const sink = (globalThis as Record<string, unknown>).__heyyerpTestMailSink;
+    (globalThis as Record<string, unknown>).__heyyerpTestMailSink = () => { throw new Error("mail service refused"); };
+    try {
+      const body = await (await asApi("/users", { email: "nomail@vrub.example", name: "No Mail" })).json();
+      expect(body.created).toBe(true);
+      expect(body.email_sent).toBe(false);
+      expect(body.email_error).toContain("mail service refused");
+    } finally {
+      (globalThis as Record<string, unknown>).__heyyerpTestMailSink = sink;
+    }
+  });
+
+  it("a suspended person cannot sign in, and signs in again once restored", async () => {
+    const email = "suspend@vrub.example";
+    await signUp(email);
+    const cookie = cookieOf(await signIn(email));
+    const userId = (await sessionOf(cookie)).user.id;
+    expect((await asApi(`/users/${userId}/suspend`)).status).toBe(200);
+    expect(await sessionOf(cookie)).toBeNull(); // open sessions end
+    const refused = await signIn(email);
+    expect(refused.status).toBe(403);
+    expect((await refused.json()).code).toBe("ACCOUNT_SUSPENDED");
+    expect((await asApi(`/users/${userId}/unsuspend`)).status).toBe(200);
+    expect((await signIn(email)).status).toBe(200);
+    expect((await asApi("/users/does-not-exist/suspend")).status).toBe(404);
   });
 
   it("ends every session of a person on request", async () => {

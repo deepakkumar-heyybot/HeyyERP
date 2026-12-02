@@ -5,6 +5,8 @@ from uuid import uuid4
 import psycopg
 import pytest
 
+from heyyerp_api.admin import auth_service
+
 pytestmark = pytest.mark.usefixtures("api_database")
 
 
@@ -90,7 +92,12 @@ def test_role_change_takes_effect_on_the_next_request(make_client, api_database)
     assert me["role"] == "PURCHASE" and "vendor.manage" in me["permissions"]
 
 
-def test_deactivated_user_is_refused_on_the_next_request(make_client, api_database):  # FR-ADM-03
+def test_deactivated_user_is_refused_on_the_next_request(
+        make_client, api_database, monkeypatch):  # FR-ADM-03
+    async def sign_in_service(path, body):  # suspending and restoring also reach the auth service
+        return {}
+
+    monkeypatch.setitem(auth_service.override, "call", sign_in_service)
     uid, email = account(api_database)
     admin = make_client("ADMIN")
     user_id = admin.post("/api/v1/admin/users", json={

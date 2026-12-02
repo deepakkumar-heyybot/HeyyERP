@@ -47,6 +47,26 @@ export function lockout(pool: Pool) {
   };
 }
 
+// A suspended person cannot sign in by any route. The mark lives in the same table as the lock
+// (its own key, locked "forever") so no new table is needed; the ERP API holds the real status.
+export function suspension(pool: Pool) {
+  const key = (userId: string) => `suspended:${userId}`;
+  return {
+    async suspend(userId: string): Promise<void> {
+      await pool.query(
+        `INSERT INTO auth."loginGuard" (id, key, failures, "lockedUntil") VALUES (gen_random_uuid()::text, $1, 0, 'infinity')
+         ON CONFLICT (key) DO UPDATE SET "lockedUntil" = 'infinity'`, [key(userId)]);
+    },
+    async resume(userId: string): Promise<void> {
+      await pool.query(`DELETE FROM auth."loginGuard" WHERE key = $1`, [key(userId)]);
+    },
+    async isSuspended(userId: string): Promise<boolean> {
+      const found = await pool.query(`SELECT 1 FROM auth."loginGuard" WHERE key = $1 AND "lockedUntil" > now()`, [key(userId)]);
+      return (found.rowCount ?? 0) > 0;
+    },
+  };
+}
+
 export function securityPlugin(pool: Pool, record: ReturnType<typeof auditor>) {
   const guard = lockout(pool);
   return {

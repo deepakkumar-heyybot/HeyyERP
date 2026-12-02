@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from heyyerp_api.config import get_settings
 from heyyerp_api.db import get_session
+from heyyerp_api.rbac.catalog import ADMIN_ONLY
 
 log = logging.getLogger("heyyerp.security")
 
@@ -131,6 +132,21 @@ def mapped_tenant() -> UUID:
     return tenant_id
 
 
+def apply_overrides(
+    permissions: Iterable[str], modules: Iterable[str], changes: Iterable[Any],
+) -> tuple[set[str], set[str]]:
+    """The role's access, plus the person's extras, minus what the administrator took away.
+    A permission only ADMIN may hold is never added, whatever the table says."""
+    granted: dict[str, set[str]] = {"PERMISSION": set(permissions), "MODULE": set(modules)}
+    for kind, code, effect in changes:
+        if effect == "GRANT" and not (kind == "PERMISSION" and code in ADMIN_ONLY):
+            granted[kind].add(code)
+    for kind, code, effect in changes:
+        if effect == "DENY":
+            granted[kind].discard(code)
+    return granted["PERMISSION"], granted["MODULE"]
+
+
 async def fetch_profile(db: AsyncSession, tenant_id: UUID, auth_user_id: str) -> Profile | None:
     """Load the ERP profile for a sign-in. Runs under the tenant's row-level security."""
     await db.execute(
@@ -166,6 +182,12 @@ async def fetch_profile(db: AsyncSession, tenant_id: UUID, auth_user_id: str) ->
     units = await column(
         "SELECT unit_id FROM erp.user_unit_scope WHERE user_id = :user_id",
         {"user_id": user["user_id"]})
+    if user["role"] != "ADMIN":  # the administrator role is never trimmed or topped up
+        changes = (await db.execute(
+            text("SELECT kind, code, effect FROM erp.user_access_override WHERE user_id = :id"),
+            {"id": user["user_id"]})).all()
+        granted, opened = apply_overrides(permissions, modules, changes)
+        permissions, modules = list(granted), list(opened)
     return Profile(
         app_user_id=user["user_id"],
         display_name=user["display_name"],

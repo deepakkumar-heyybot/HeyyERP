@@ -5,7 +5,8 @@ import { PostgresDialect } from "kysely";
 import { Pool } from "pg";
 import { auditor } from "./audit.js";
 import { ipAddressOptions } from "./client-ip.js";
-import { lockout, securityPlugin } from "./guard.js";
+import { APIError } from "better-auth/api";
+import { lockout, securityPlugin, suspension } from "./guard.js";
 import { sendAuthEmail } from "./mailer.js";
 import { hashPassword, verifyPassword } from "./password.js";
 import { shopFloorPlugin } from "./shopfloor.js";
@@ -117,8 +118,12 @@ export const auth = betterAuth({
       : {}),
     session: {
       create: {
-        before: async (session, context) =>
-          isSsoPath(context?.path) ? { data: { ...session, method: "sso" } } : undefined,
+        before: async (session, context) => {
+          if (await suspension(pool).isSuspended(session.userId)) {
+            throw new APIError("FORBIDDEN", { code: "ACCOUNT_SUSPENDED", message: "Your access has been suspended. Ask your administrator." });
+          }
+          return isSsoPath(context?.path) ? { data: { ...session, method: "sso" } } : undefined;
+        },
         after: async (session, context) => {
           if (!isSsoPath(context?.path)) return;
           const found = await context!.context.internalAdapter.findUserById(session.userId);

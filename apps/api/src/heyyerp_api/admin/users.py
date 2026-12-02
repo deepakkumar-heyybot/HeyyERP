@@ -27,7 +27,8 @@ from heyyerp_api.masters.common import (
     requires,
     rows,
 )
-from heyyerp_api.security import needs_mfa
+from heyyerp_api.rbac.catalog import ADMIN_ONLY, ALL_MODULES
+from heyyerp_api.security import apply_overrides, needs_mfa
 
 router = APIRouter(prefix="/admin", tags=["administration"])
 manage = requires("admin")
@@ -48,6 +49,35 @@ class UserIn(Strict):
         if self.all_plants == bool(self.unit_ids):
             raise ValueError("Give either all_plants=true or a non-empty unit_ids list")
         return self
+
+
+class InviteIn(UserIn):
+    """An invitation may also set the person's access at once: the full lists of permissions and
+    modules they should have (the role's defaults, with ticks added or removed)."""
+
+    permissions: list[str] | None = None
+    modules: list[str] | None = None
+
+
+class AccessIn(Strict):
+    """The complete access the person should have. What differs from the role is stored."""
+
+    permissions: list[str]
+    modules: list[str]
+
+
+class AccessOut(BaseModel):
+    role: str
+    editable: bool
+    role_permissions: list[str]
+    role_modules: list[str]
+    permissions: list[str]
+    modules: list[str]
+    extra_permissions: list[str]
+    removed_permissions: list[str]
+    extra_modules: list[str]
+    removed_modules: list[str]
+    mfa_required: bool
 
 
 class UserPatch(Strict):
@@ -77,6 +107,11 @@ class UserOut(BaseModel):
     status: UserStatus
     all_plants: bool
     unit_ids: list[UUID]
+
+
+class InvitedOut(UserOut):
+    email_sent: bool
+    email_note: str | None = None
 
 
 USER_SQL = (
@@ -114,6 +149,74 @@ async def other_active_admins(ctx: Ctx, excluding: UUID) -> int:
         "WHERE r.code = 'ADMIN' AND u.status = 'ACTIVE' AND u.user_id <> :id",
         {"id": excluding},
     )
+
+
+async def role_defaults(ctx: Ctx, role: str) -> tuple[set[str], set[str]]:
+    permissions = {r["code"] for r in await rows(
+        ctx, "SELECT p.code FROM erp.role r JOIN erp.role_permission rp ON rp.role_id = "
+        "r.role_id JOIN erp.permission p ON p.permission_id = rp.permission_id "
+        "WHERE r.code = :r", {"r": role})}
+    modules = {r["module_code"] for r in await rows(
+        ctx, "SELECT m.module_code FROM erp.role r JOIN erp.role_module m ON m.role_id = "
+        "r.role_id WHERE r.code = :r", {"r": role})}
+    return permissions, modules
+
+
+async def access_of(ctx: Ctx, user_id: UUID, role: str) -> AccessOut:
+    base_permissions, base_modules = await role_defaults(ctx, role)
+    changes = [(r["kind"], r["code"], r["effect"]) for r in await rows(
+        ctx, "SELECT kind, code, effect FROM erp.user_access_override WHERE user_id = :id",
+        {"id": user_id})]
+    editable = role != "ADMIN"
+    if editable:
+        permissions, modules = apply_overrides(base_permissions, base_modules, changes)
+    else:
+        permissions, modules = base_permissions, base_modules
+    return AccessOut(
+        role=role, editable=editable,
+        role_permissions=sorted(base_permissions), role_modules=sorted(base_modules),
+        permissions=sorted(permissions), modules=sorted(modules),
+        extra_permissions=sorted(permissions - base_permissions),
+        removed_permissions=sorted(base_permissions - permissions),
+        extra_modules=sorted(modules - base_modules),
+        removed_modules=sorted(base_modules - modules),
+        mfa_required=needs_mfa(role, permissions))
+
+
+async def save_access(ctx: Ctx, user_id: UUID, role: str, has_email: bool,
+                      permissions: list[str], modules: list[str]) -> None:
+    """Store how the person's access differs from their role's: ticks added, ticks removed."""
+    if role == "ADMIN":
+        raise HTTPException(status.HTTP_409_CONFLICT, "The ADMIN role's access cannot be changed")
+    wanted_permissions, wanted_modules = set(permissions), set(modules)
+    base_permissions, base_modules = await role_defaults(ctx, role)
+    reserved = sorted(wanted_permissions & ADMIN_ONLY)
+    if reserved or "admin" in wanted_modules - base_modules:
+        held = reserved + (["admin module"] if "admin" in wanted_modules - base_modules else [])
+        raise HTTPException(422, f"Only the ADMIN role may hold: {', '.join(held)}")
+    known = {r["code"] for r in await rows(ctx, "SELECT code FROM erp.permission")}
+    unknown = sorted(wanted_permissions - known)
+    if unknown:
+        raise HTTPException(422, f"Unknown permission: {', '.join(unknown)}")
+    strange = sorted(wanted_modules - set(ALL_MODULES))
+    if strange:
+        raise HTTPException(422, f"Unknown module: {', '.join(strange)}")
+    if not has_email and needs_mfa(role, wanted_permissions):
+        raise HTTPException(422, "These permissions need a second factor; "
+                                 "a worker who signs in by SMS cannot have them")
+    changes = (
+        [("PERMISSION", c, "GRANT") for c in sorted(wanted_permissions - base_permissions)]
+        + [("PERMISSION", c, "DENY") for c in sorted(base_permissions - wanted_permissions)]
+        + [("MODULE", c, "GRANT") for c in sorted(wanted_modules - base_modules)]
+        + [("MODULE", c, "DENY") for c in sorted(base_modules - wanted_modules)])
+    await ctx.session.execute(
+        text("DELETE FROM erp.user_access_override WHERE user_id = :id"), {"id": user_id})
+    for kind, code, effect in changes:
+        await ctx.session.execute(
+            text("INSERT INTO erp.user_access_override(tenant_id, user_id, kind, code, effect, "
+                 "changed_by) VALUES (erp.current_tenant_id(), :id, :kind, :code, :effect, :by)"),
+            {"id": user_id, "kind": kind, "code": code, "effect": effect,
+             "by": ctx.principal.profile.app_user_id})
 
 
 @router.get("/users", response_model=Page[UserOut])
@@ -235,23 +338,86 @@ async def add_shop_floor_worker(body: ShopFloorIn, ctx: Ctx = Depends(manage)) -
     return user_out(row)
 
 
-@router.post("/users/invite", response_model=UserOut, status_code=status.HTTP_201_CREATED)
-async def invite_user(body: UserIn, ctx: Ctx = Depends(manage)) -> UserOut:
+@router.post("/users/invite", response_model=InvitedOut, status_code=status.HTTP_201_CREATED)
+async def invite_user(body: InviteIn, ctx: Ctx = Depends(manage)) -> InvitedOut:
     """One step for a new person: their sign-in, V-Rub membership and ERP profile. They get a
-    one-time link by e-mail and set their own password; nobody else ever knows it."""
+    one-time link by e-mail and set their own password; nobody else ever knows it. The answer
+    says whether the e-mail really left; if not, "Send the invitation again" retries it."""
     if body.display_name is None:
         raise HTTPException(422, "Give the person's name (display_name)")
+    role = body.role_code.upper()
     # Check what can be checked before an account is made for nothing.
-    if not await one(ctx, "SELECT 1 AS x FROM erp.role WHERE code = :r AND active",
-                     {"r": body.role_code.upper()}):
+    if not await one(ctx, "SELECT 1 AS x FROM erp.role WHERE code = :r AND active", {"r": role}):
         raise HTTPException(422, f"Unknown or retired role {body.role_code}")
     if body.unit_ids and await count(
             ctx, "SELECT count(*) FROM erp.unit WHERE unit_id = ANY(CAST(:u AS uuid[]))",
             {"u": body.unit_ids}) != len(set(body.unit_ids)):
         raise HTTPException(422, "A plant does not exist")
-    await auth_service.call(
+    if (body.permissions is None) != (body.modules is None):
+        raise HTTPException(422, "Give both permissions and modules, or neither")
+    if body.permissions is not None and body.modules is not None:
+        await save_access_check(ctx, role, body.permissions, body.modules)
+    made = await auth_service.call(
         "/users", {"email": str(body.email), "name": body.display_name})
-    return await create_user(body, ctx)
+    created = await create_user(body, ctx)
+    if body.permissions is not None and body.modules is not None:
+        await save_access(ctx, created.user_id, role, True, body.permissions, body.modules)
+        await audit(ctx, "user.access", "app_user", created.user_id,
+                    {"permissions": sorted(set(body.permissions)),
+                     "modules": sorted(set(body.modules))})
+    sent = bool(made.get("email_sent", True))
+    note = made.get("email_error")
+    if not sent and not note:
+        note = "The invitation e-mail was not sent"
+    return InvitedOut(**created.model_dump(), email_sent=sent, email_note=note)
+
+
+async def save_access_check(
+    ctx: Ctx, role: str, permissions: list[str], modules: list[str]
+) -> None:
+    """The same checks as saving, before anything is made (the person has no id yet)."""
+    if role == "ADMIN":
+        if set(permissions) != (await role_defaults(ctx, role))[0]:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, "The ADMIN role's access cannot be changed")
+        return
+    reserved = sorted(set(permissions) & ADMIN_ONLY)
+    if reserved or "admin" in set(modules) - (await role_defaults(ctx, role))[1]:
+        raise HTTPException(422, "Only the ADMIN role may hold the admin permissions and module")
+    known = {r["code"] for r in await rows(ctx, "SELECT code FROM erp.permission")}
+    unknown = sorted(set(permissions) - known)
+    if unknown:
+        raise HTTPException(422, f"Unknown permission: {', '.join(unknown)}")
+    strange = sorted(set(modules) - set(ALL_MODULES))
+    if strange:
+        raise HTTPException(422, f"Unknown module: {', '.join(strange)}")
+
+
+@router.get("/users/{user_id}/access", response_model=AccessOut)
+async def get_access(user_id: UUID, ctx: Ctx = Depends(manage)) -> AccessOut:
+    """The role's access, what was added or removed for this person, and the result."""
+    row = await fetch_user(ctx, user_id)
+    if row is None:
+        raise not_found("User")
+    return await access_of(ctx, user_id, row["role"])
+
+
+@router.put("/users/{user_id}/access", response_model=AccessOut)
+async def put_access(user_id: UUID, body: AccessIn, ctx: Ctx = Depends(manage)) -> AccessOut:
+    """Set the person's access from the ticks: it applies on their very next request."""
+    row = await fetch_user(ctx, user_id)
+    if row is None:
+        raise not_found("User")
+    before = await access_of(ctx, user_id, row["role"])
+    await save_access(ctx, user_id, row["role"], bool(row["email"]), body.permissions, body.modules)
+    after = await access_of(ctx, user_id, row["role"])
+    await audit(ctx, "user.access", "app_user", user_id, {
+        "role": row["role"],
+        "permissions_added": sorted(set(after.permissions) - set(before.permissions)),
+        "permissions_removed": sorted(set(before.permissions) - set(after.permissions)),
+        "modules_added": sorted(set(after.modules) - set(before.modules)),
+        "modules_removed": sorted(set(before.modules) - set(after.modules))})
+    return after
 
 
 @router.post("/users/{user_id}/reset-password", response_model=dict[str, bool])
@@ -261,19 +427,25 @@ async def reset_password(user_id: UUID, ctx: Ctx = Depends(manage)) -> dict[str,
                     {"id": user_id})
     if row is None:
         raise not_found("User")
-    await auth_service.call(f"/users/{row['auth_subject']}/reset-password")
-    await audit(ctx, "user.password_reset", "app_user", user_id, {})
-    return {"sent": True}
+    answer = await auth_service.call(f"/users/{row['auth_subject']}/reset-password")
+    sent = bool(answer.get("sent", True))
+    await audit(ctx, "user.password_reset", "app_user", user_id, {"email_sent": sent})
+    return {"sent": sent}
 
 
-async def sign_out_everywhere(ctx: Ctx, user_id: UUID) -> bool:
-    """End the person's sign-in sessions. The ERP already refuses them on their next request,
-    so a failure here is recorded, not fatal."""
+async def subject_of(ctx: Ctx, user_id: UUID) -> str:
     row = await one(ctx, "SELECT auth_subject FROM erp.app_user WHERE user_id = :id",
                     {"id": user_id})
     assert row is not None
+    return str(row["auth_subject"])
+
+
+async def sign_out_everywhere(ctx: Ctx, user_id: UUID) -> bool:
+    """Suspend the person at the sign-in service: their open sessions end and they cannot sign in
+    again. The ERP already refuses them on their next request, so a failure here is recorded,
+    not fatal."""
     try:
-        await auth_service.call(f"/users/{row['auth_subject']}/revoke-sessions")
+        await auth_service.call(f"/users/{await subject_of(ctx, user_id)}/suspend")
     except HTTPException:
         return False
     return True
@@ -302,6 +474,9 @@ async def update_user(user_id: UUID, body: UserPatch, ctx: Ctx = Depends(manage)
             status.HTTP_409_CONFLICT,
             "This would leave no active administrator, or lock you out of your own account",
         )
+    if reviving:
+        # Lift the sign-in block first: if that fails, the person stays suspended everywhere.
+        await auth_service.call(f"/users/{await subject_of(ctx, user_id)}/unsuspend")
     if "role_code" in changes or "department_id" in changes or "display_name" in changes \
             or "phone" in changes or "status" in changes:
         with db_errors("User"):
@@ -327,3 +502,15 @@ async def update_user(user_id: UUID, body: UserPatch, ctx: Ctx = Depends(manage)
     row = await fetch_user(ctx, user_id)
     assert row is not None
     return user_out(row)
+
+
+@router.post("/users/{user_id}/suspend", response_model=UserOut)
+async def suspend_user(user_id: UUID, ctx: Ctx = Depends(manage)) -> UserOut:
+    """Suspend: no sign-in and no access at all. Their role, plants and extra access are kept."""
+    return await update_user(user_id, UserPatch(status="DEACTIVATED"), ctx)
+
+
+@router.post("/users/{user_id}/unsuspend", response_model=UserOut)
+async def unsuspend_user(user_id: UUID, ctx: Ctx = Depends(manage)) -> UserOut:
+    """Restore a suspended person to exactly the access they had before."""
+    return await update_user(user_id, UserPatch(status="ACTIVE"), ctx)

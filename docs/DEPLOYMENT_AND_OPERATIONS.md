@@ -246,3 +246,40 @@ accounts, and give every administrator a second factor.
 developer's machine against the development database (sign-in, data, sign-out, and the routes that
 must stay closed). **Not tried:** Railway itself, its private network, mail, and sign-in rate limits
 behind its proxy.
+
+## 12. Invitation e-mail, extra access and suspending a person
+
+**Why an invitation e-mail may not arrive.** The API makes the person's sign-in through the auth
+service, and the auth service sends the e-mail through Resend. Any one of these stops it, and the
+auth library only logs a failed send, so the screen used to look successful anyway. Now the answer
+says whether the e-mail really left, and the invitation screen warns when it did not.
+
+| Check | What to set |
+|---|---|
+| The API says "AUTH_INTERNAL_TOKEN is not set" (HTTP 503) | `AUTH_INTERNAL_TOKEN` in **`api`**, the same 32+ characters as in **`auth`** |
+| The API says "refused (404)" | the two services have **different** tokens |
+| "No mail service is set up" | `RESEND_SMTP_PASSWORD` (the Resend API key) in **`auth`** |
+| Resend refuses the sender | `AUTH_EMAIL_FROM` must use a domain **verified in Resend** (its SPF and DKIM records in the domain's DNS) |
+| The link opens the wrong site | `WEB_BASE_URL` and `AUTH_BASE_URL` = the public address |
+
+`auth` also prints a warning at start when the token or the mail key is missing. An invitation sent
+again to someone who has not yet set a password sends a **new** link; use **Reset password** on the
+person's page for the same. Nothing is sent to someone who already has a password.
+
+**Extra access for one person (migration 0045).** A person's permissions and modules are their
+role's, plus the ticks an administrator adds, minus the ticks removed (`PUT /admin/users/{id}/access`,
+`GET` shows the role's own, the differences and the result). The role itself never changes. Only
+the ADMIN role holds `admin` and `approval.override`, and an administrator's own access is fixed.
+A role change keeps the person's differences. A worker who signs in by SMS cannot be given
+permissions that need a second factor.
+
+**Suspend and restore** (`POST /admin/users/{id}/suspend` and `/unsuspend`, or the status field).
+Suspending ends the open sessions, makes the sign-in refuse the person by every route (password,
+second factor, PIN, company sign-in) and makes the ERP refuse every request. Their role, plants and
+extra access stay, so restoring gives back exactly what they had. If the sign-in block cannot be
+lifted, restoring fails and the person stays suspended. The last active administrator cannot be
+suspended.
+
+**Who is let in by default.** A person who signs up on their own has an account only: no membership
+of the company, so every ERP request is refused (403). Once added to the company they still have no
+ERP profile and no access (403, "No ERP profile") until an administrator gives them a role.
