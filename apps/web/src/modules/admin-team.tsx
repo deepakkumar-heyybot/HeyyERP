@@ -20,11 +20,11 @@ import { call } from "../kit/http";
 import { loadAllPages } from "../lib/dashboardData";
 import { Badge, Card, Dialog, EmptyState, ErrorAlert, Field, Notice, PageHeader, Spinner, StatusBadge, useToast } from "../components/ui";
 import { dateTime } from "../lib/format";
-import { RoleGrantsGrid } from "./admin-access";
+import { AccessEditor, sameAccess, type Access } from "./admin-access";
 
 type AdminRole = Schemas["heyyerp_api__admin__users__RoleOut"];
 type UserIn = Schemas["UserIn"];
-type UserOut = Schemas["UserOut"];
+type UserOut = Schemas["UserOut"] & { email_sent?: boolean; email_note?: string | null };
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -42,8 +42,9 @@ export function validateInvite(values: InviteValues, roles: readonly AdminRole[]
   return errors;
 }
 
-export function inviteBody(values: InviteValues): UserIn {
+export function inviteBody(values: InviteValues, access?: Access): UserIn & Partial<Access> {
   return {
+    ...(access ? { permissions: access.permissions, modules: access.modules } : {}),
     email: values.email.trim(),
     role_code: values.role_code,
     ...(values.display_name.trim() ? { display_name: values.display_name.trim() } : {}),
@@ -68,23 +69,31 @@ export function InvitePerson() {
   const toast = useToast();
   const [values, setValues] = useState<InviteValues>({ email: "", display_name: "", role_code: "", all_plants: false, unit_ids: [] });
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [ticks, setTicks] = useState<Access | null>(null); // null: exactly the role's own access
   const invite = useMutation({
-    mutationFn: (body: UserIn) => call<UserOut>("POST", "/admin/users/invite", { body }),
+    mutationFn: (body: UserIn & Partial<Access>) => call<UserOut>("POST", "/admin/users/invite", { body }),
     onSuccess: (user) => {
       void cache.invalidateQueries({ queryKey: ["list", "/admin/users"] });
-      toast(`Invitation accepted by the server for ${user?.email ?? values.email.trim()}.`);
+      toast(user?.email_sent === false
+        ? `Access created for ${user?.email ?? values.email.trim()}, but the invitation e-mail was NOT sent${user.email_note ? `: ${user.email_note}` : ""}. Open the person and use Reset password to send it again.`
+        : `Invitation sent to ${user?.email ?? values.email.trim()}.`);
       navigate(user?.user_id ? `/admin/users/${user.user_id}` : "/admin/users");
     },
   });
-  const set = <K extends keyof InviteValues>(key: K, value: InviteValues[K]) => setValues((current) => ({ ...current, [key]: value }));
+  const set = <K extends keyof InviteValues>(key: K, value: InviteValues[K]) => {
+    if (key === "role_code") setTicks(null); // a different role starts again from its own access
+    setValues((current) => ({ ...current, [key]: value }));
+  };
   const role = roles.data?.find((candidate) => candidate.code === values.role_code);
+  const own: Access | null = role ? { permissions: role.permissions, modules: role.modules } : null;
+  const shown = ticks ?? own;
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (invite.isPending) return;
     const found = validateInvite(values, roles.data ?? []);
     setErrors(found);
     if (Object.keys(found).length) return;
-    invite.mutate(inviteBody(values));
+    invite.mutate(inviteBody(values, ticks && own && !sameAccess(ticks, own) ? ticks : undefined));
   };
   const lost = invite.error instanceof ApiError && invite.error.status === 0;
 
@@ -132,7 +141,7 @@ export function InvitePerson() {
                     {errors.unit_ids && <span className="error">{errors.unit_ids}</span>}
                   </fieldset>
                 )}
-                {role && roles.data && <details className="role-preview"><summary>Access this role grants: {role.modules.length} modules, {role.permissions.length} permissions</summary><RoleGrantsGrid role={role} roles={roles.data} compact /></details>}
+                {role && roles.data && shown && <details className="role-preview"><summary>Access this role grants: {role.modules.length} modules, {role.permissions.length} permissions. Open to tick more or fewer for this person.</summary><AccessEditor role={role} roles={roles.data} value={shown} onChange={setTicks} /></details>}
                 {unavailable(invite.error)
                   ? <Notice tone="warn">The connected API does not offer the invitation service. Use Give access for a person who has already signed up, and ask Deepak to confirm the invitation endpoint is deployed.</Notice>
                   : <ErrorAlert error={invite.error} />}
@@ -154,8 +163,13 @@ export function ResetPasswordButton({ user }: { user: Record<string, unknown> })
   const toast = useToast();
   const [open, setOpen] = useState(false);
   const reset = useMutation({
-    mutationFn: () => call("POST", "/admin/users/{user_id}/reset-password", { params: { user_id: String(user.user_id) } }),
-    onSuccess: () => { setOpen(false); toast("Password reset accepted by the server."); },
+    mutationFn: () => call<{ sent?: boolean }>("POST", "/admin/users/{user_id}/reset-password", { params: { user_id: String(user.user_id) } }),
+    onSuccess: (answer) => {
+      setOpen(false);
+      toast(answer?.sent === false
+        ? "The reset link was made, but the e-mail was NOT sent. Check that the mail service is set up, then try again."
+        : "E-mail sent: the person gets a link to set a new password.");
+    },
   });
   if (!can("admin") || user.status === "DEACTIVATED") return null;
   return <>
@@ -165,7 +179,7 @@ export function ResetPasswordButton({ user }: { user: Record<string, unknown> })
         <button type="button" className="btn" disabled={reset.isPending} onClick={() => setOpen(false)}>Cancel</button>
         <button type="button" className="btn btn-primary" disabled={reset.isPending} onClick={() => reset.mutate()}>{reset.isPending ? "Sending…" : "Reset password"}</button>
       </>}>
-      <p style={{ margin: 0 }}>The sign-in service handles the reset for {String(user.display_name || user.email)}. How the person is told (for example by e-mail) depends on the sign-in service configuration.</p>
+      <p style={{ margin: 0 }}>A one-time link to set a new password is e-mailed to {String(user.display_name || user.email)}. Use this too if the first invitation e-mail never arrived.</p>
       {unavailable(reset.error) ? <Notice tone="warn">The connected API does not offer admin password reset.</Notice> : <ErrorAlert error={reset.error} />}
     </Dialog>
   </>;

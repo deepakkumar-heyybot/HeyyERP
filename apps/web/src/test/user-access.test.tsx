@@ -28,6 +28,10 @@ function openAccess(path: string, options: {
   rejectPatch?: () => boolean;
 } = {}) {
   let user = options.user ?? savedUser;
+  let access = {
+    role: "STORES", editable: true, role_permissions: ["grn.post"], role_modules: ["inventory"], permissions: ["grn.post"], modules: ["inventory"],
+    extra_permissions: [] as string[], removed_permissions: [] as string[], extra_modules: [] as string[], removed_modules: [] as string[], mfa_required: false,
+  };
   const http = mockFetch((req) => {
     if (req.method === "POST" && req.path === "/api/v1/admin/users") {
       const body = req.body as Schemas["UserIn"];
@@ -42,8 +46,21 @@ function openAccess(path: string, options: {
         all_plants: body.all_plants ?? user.all_plants, status: body.status ?? user.status };
       return json(user);
     }
+    if (req.method === "POST" && (req.path === `${detailApi}/suspend` || req.path === `${detailApi}/unsuspend`)) {
+      if (options.rejectPatch?.()) return json({ detail: "Access change refused" }, 403);
+      user = { ...user, status: req.path.endsWith("/suspend") ? "DEACTIVATED" : "ACTIVE" };
+      return json(user);
+    }
+    if (req.method === "PUT" && req.path === `${detailApi}/access`) {
+      const body = req.body as { permissions: string[]; modules: string[] };
+      access = { ...access, permissions: body.permissions, modules: body.modules,
+        extra_permissions: body.permissions.filter((c) => !access.role_permissions.includes(c)),
+        removed_permissions: access.role_permissions.filter((c) => !body.permissions.includes(c)) };
+      return json(access);
+    }
     if (req.method !== "GET") return;
     switch (req.path) {
+      case `${detailApi}/access`: return json(access);
       case "/api/v1/me":
         return json(makeMe({ modules: ["admin"], permissions: ["admin"], ...options.profile }));
       case "/api/v1/org/units":
@@ -251,32 +268,58 @@ describe("User access editor", () => {
     expect(app.http.writes()[0].body).toEqual({ unit_ids: [ids.plantA] });
   });
 
-  it("requires separate confirmation for deactivation and sends only the status", async () => {
+  it("requires separate confirmation for suspending and restores exactly the same access", async () => {
     const app = openAccess(userPath);
-    const openConfirm = await screen.findByRole("button", { name: "Deactivate access" });
+    const openConfirm = await screen.findByRole("button", { name: "Suspend access" });
     fireEvent.click(openConfirm);
-    const dialog = within(await screen.findByRole("dialog", { name: "Deactivate ERP access?" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Suspend this person?" }));
     fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
     expect(app.http.writes()).toEqual([]);
     fireEvent.click(openConfirm);
-    fireEvent.click(dialog.getByRole("button", { name: "Deactivate access" }));
+    fireEvent.click(dialog.getByRole("button", { name: "Suspend access" }));
     await waitFor(() => expect(app.http.writes()).toHaveLength(1));
-    expect(app.http.writes()[0]).toMatchObject({ method: "PATCH", path: detailApi, body: { status: "DEACTIVATED" } });
-    expect(await screen.findByText("ERP access deactivated.")).toBeVisible();
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Deactivate access" })).not.toBeInTheDocument());
+    expect(app.http.writes()[0]).toMatchObject({ method: "POST", path: `${detailApi}/suspend` });
+    expect(await screen.findByText("Suspended. They are signed out and cannot sign in.")).toBeVisible();
+    // The same screen now offers to restore, and the tick boxes cannot be used while suspended.
+    const restore = await screen.findByRole("button", { name: "Restore access" });
+    expect(screen.getByRole("checkbox", { name: /grn\.post/ })).toBeDisabled();
+    fireEvent.click(restore);
+    const again = within(await screen.findByRole("dialog", { name: "Restore this person's access?" }));
+    fireEvent.click(again.getByRole("button", { name: "Restore access" }));
+    await waitFor(() => expect(app.http.writes()).toHaveLength(2));
+    expect(app.http.writes()[1]).toMatchObject({ method: "POST", path: `${detailApi}/unsuspend` });
+    expect(await screen.findByText("Access restored. They have exactly what they had before.")).toBeVisible();
   });
 
-  it("shows a failed deactivation and allows another confirmation attempt", async () => {
+  it("shows a failed suspension and allows another confirmation attempt", async () => {
     let rejected = true;
     const app = openAccess(userPath, { rejectPatch: () => rejected });
-    fireEvent.click(await screen.findByRole("button", { name: "Deactivate access" }));
-    const dialog = within(await screen.findByRole("dialog", { name: "Deactivate ERP access?" }));
-    fireEvent.click(dialog.getByRole("button", { name: "Deactivate access" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Suspend access" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Suspend this person?" }));
+    fireEvent.click(dialog.getByRole("button", { name: "Suspend access" }));
     expect(await dialog.findByText("Access change refused")).toBeVisible();
     expect(app.user().status).toBe("LOCKED");
     rejected = false;
-    fireEvent.click(dialog.getByRole("button", { name: "Deactivate access" }));
+    fireEvent.click(dialog.getByRole("button", { name: "Suspend access" }));
     await waitFor(() => expect(app.user().status).toBe("DEACTIVATED"));
+  });
+
+  it("starts from the role's own access, and saves extra and removed ticks as the full lists", async () => {
+    const app = openAccess(userPath, { user: { ...savedUser, status: "ACTIVE" } });
+    const grn = await screen.findByRole("checkbox", { name: /grn\.post/ });
+    expect(grn).toBeChecked(); // the role's default is ticked
+    const po = screen.getByRole("checkbox", { name: /po\.create/ });
+    expect(po).not.toBeChecked();
+    const save = screen.getByRole("button", { name: "Save access" });
+    expect(save).toBeDisabled(); // nothing changed yet
+    fireEvent.click(po); // an extra, from another role
+    fireEvent.click(grn); // take away one of the role's own
+    expect(screen.getByText("Extra: added for this person")).toBeVisible();
+    expect(screen.getByText("Removed from this person")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Save access" }));
+    await waitFor(() => expect(app.http.writes()).toHaveLength(1));
+    expect(app.http.writes()[0]).toMatchObject({ method: "PUT", path: `${detailApi}/access`, body: { permissions: ["po.create"], modules: ["inventory"] } });
+    expect(await screen.findByText("Access saved. It applies on their next request.")).toBeVisible();
   });
 });
 

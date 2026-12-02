@@ -6216,6 +6216,70 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/users/{user_id}/access": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Access
+         * @description The role's access, what was added or removed for this person, and the result.
+         */
+        get: operations["get_access_api_v1_admin_users__user_id__access_get"];
+        /**
+         * Put Access
+         * @description Set the person's access from the ticks: it applies on their very next request.
+         */
+        put: operations["put_access_api_v1_admin_users__user_id__access_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/users/{user_id}/suspend": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Suspend User
+         * @description Suspend: no sign-in and no access at all. Their role, plants and extra access are kept.
+         */
+        post: operations["suspend_user_api_v1_admin_users__user_id__suspend_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/users/{user_id}/unsuspend": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Unsuspend User
+         * @description Restore a suspended person to exactly the access they had before.
+         */
+        post: operations["unsuspend_user_api_v1_admin_users__user_id__unsuspend_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -6438,8 +6502,9 @@ export interface components {
             /**
              * Submitted By Me
              * @description True when the signed-in person raised this request; they cannot decide it.
+             * @default false
              */
-            submitted_by_me?: boolean;
+            submitted_by_me: boolean;
             /**
              * Approval Id
              * Format: uuid
@@ -15045,6 +15110,41 @@ export interface components {
             role_code: string | null;
             /** User Id */
             user_id: string | null;
+        };
+        /**
+         * AccessIn
+         * @description The complete access the person should have. What differs from the role is stored.
+         */
+        AccessIn: {
+            /** Permissions */
+            permissions: string[];
+            /** Modules */
+            modules: string[];
+        };
+        /** AccessOut */
+        AccessOut: {
+            /** Role */
+            role: string;
+            /** Editable */
+            editable: boolean;
+            /** Role Permissions */
+            role_permissions: string[];
+            /** Role Modules */
+            role_modules: string[];
+            /** Permissions */
+            permissions: string[];
+            /** Modules */
+            modules: string[];
+            /** Extra Permissions */
+            extra_permissions: string[];
+            /** Removed Permissions */
+            removed_permissions: string[];
+            /** Extra Modules */
+            extra_modules: string[];
+            /** Removed Modules */
+            removed_modules: string[];
+            /** Mfa Required */
+            mfa_required: boolean;
         };
     };
     responses: never;
@@ -28710,6 +28810,134 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SectionRow"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_access_api_v1_admin_users__user_id__access_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    put_access_api_v1_admin_users__user_id__access_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AccessIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    suspend_user_api_v1_admin_users__user_id__suspend_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    unsuspend_user_api_v1_admin_users__user_id__unsuspend_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserOut"];
                 };
             };
             /** @description Validation Error */

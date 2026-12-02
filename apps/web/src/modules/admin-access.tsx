@@ -1,4 +1,5 @@
 import { Check } from "lucide-react";
+import { useMemo } from "react";
 import type { Schemas } from "../api/client";
 import { Notice } from "../components/ui";
 
@@ -154,4 +155,77 @@ export function checkPlantScope(body: Record<string, unknown>, record?: Record<s
   const units = "unit_ids" in body ? body.unit_ids : record?.unit_ids;
   if (Array.isArray(units) && units.length > 0) return null;
   return { unit_ids: "Choose at least one plant, or set Plant access to All plants." };
+}
+
+
+/** Only the administrator role may hold these; they are shown but cannot be ticked for anyone else. */
+const ADMIN_ONLY_PERMISSIONS = ["admin", "approval.override"];
+
+export type Access = { permissions: string[]; modules: string[] };
+
+/** Is the tick set the role's own? */
+export function sameAccess(a: Access, b: Access) {
+  const same = (x: string[], y: string[]) => x.length === y.length && x.every((code) => y.includes(code));
+  return same(a.permissions, b.permissions) && same(a.modules, b.modules);
+}
+
+function TickList({ kind, all, ticked, defaults, labels, locked, disabled, onToggle }: {
+  kind: string; all: string[]; ticked: string[]; defaults: string[]; labels: Readonly<Record<string, string>>;
+  locked: (code: string) => boolean; disabled: boolean; onToggle: (code: string, on: boolean) => void;
+}) {
+  return (
+    <ul className="access-grid access-edit" aria-label={kind}>
+      {all.map((code) => {
+        const on = ticked.includes(code);
+        const isDefault = defaults.includes(code);
+        const note = on && !isDefault ? "Extra: added for this person" : !on && isDefault ? "Removed from this person" : isDefault ? "Role default" : "";
+        const stop = disabled || (locked(code) && !on);
+        return (
+          <li key={code} className={`${on ? "is-granted" : ""} ${on && !isDefault ? "is-extra" : ""} ${!on && isDefault ? "is-removed" : ""}`}>
+            <label className="access-pick">
+              <input type="checkbox" checked={on} disabled={stop} onChange={(event) => onToggle(code, event.target.checked)} />
+              <span className="access-copy">
+                <code>{code}</code>
+                {labels[code] && <span>{labels[code]}</span>}
+                {note && <span className="access-note">{note}</span>}
+                {locked(code) && !isDefault && <span className="access-note">Administrator only</span>}
+              </span>
+            </label>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+/**
+ * Tick boxes for a person's access. A role's own permissions start ticked; untick one to take it away
+ * from this person, tick another to give them something their role does not. The role itself is never
+ * changed. The server stores only the difference from the role.
+ */
+export function AccessEditor({ role, roles, value, onChange, disabled = false }: {
+  role: AdminRole; roles: AdminRole[]; value: Access; onChange: (next: Access) => void; disabled?: boolean;
+}) {
+  const all = useMemo(() => catalogGrants(roles), [roles]);
+  const toggle = (kind: keyof Access) => (code: string, on: boolean) =>
+    onChange({ ...value, [kind]: on ? [...new Set([...value[kind], code])].sort() : value[kind].filter((c) => c !== code) });
+  const base: Access = { permissions: role.permissions, modules: role.modules };
+  const changed = !sameAccess(value, base);
+  return (
+    <div className="stack" style={{ gap: 4 }}>
+      <p className="small muted" style={{ margin: 0 }}>
+        {role.name}'s own access is ticked. Untick to take something away from this person, or tick more to give extra access. The role itself does not change.
+      </p>
+      <h3 className="access-section-title">Modules ({value.modules.length})</h3>
+      <TickList kind="Modules" all={all.modules} ticked={value.modules} defaults={role.modules} labels={MODULE_LABELS}
+        locked={(code) => code === "admin"} disabled={disabled} onToggle={toggle("modules")} />
+      <h3 className="access-section-title">Permissions ({value.permissions.length})</h3>
+      <TickList kind="Permissions" all={all.permissions} ticked={value.permissions} defaults={role.permissions} labels={PERMISSION_LABELS}
+        locked={(code) => ADMIN_ONLY_PERMISSIONS.includes(code)} disabled={disabled} onToggle={toggle("permissions")} />
+      <div className="row" style={{ gap: 8 }}>
+        <button type="button" className="btn btn-sm" disabled={disabled || !changed} onClick={() => onChange(base)}>Back to the role's defaults</button>
+        {changed && <span className="small muted">Different from the role</span>}
+      </div>
+    </div>
+  );
 }

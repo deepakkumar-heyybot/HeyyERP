@@ -15,7 +15,7 @@ import { businessDate, dateTime, humanize, money } from "../lib/format";
 import { AdminJobMonitor } from "./admin-job-monitor";
 import { Tabbed, editAction } from "./common";
 import { InvitePerson, OrganizationPage, ResetPasswordButton } from "./admin-team";
-import { PendingAdminCapabilities, RoleAccessMatrix, RoleGrantsGrid, checkPlantScope } from "./admin-access";
+import { AccessEditor, PendingAdminCapabilities, RoleAccessMatrix, RoleGrantsGrid, checkPlantScope, sameAccess, type Access } from "./admin-access";
 
 type Row = Record<string, unknown>;
 type AdminRole = Schemas["heyyerp_api__admin__users__RoleOut"];
@@ -94,7 +94,7 @@ function accessOverrides(roles: AdminRole[], current?: Row): Overrides {
     ...(current ? {
       status: {
         options: current.status === "DEACTIVATED"
-          ? [{ value: "DEACTIVATED", label: "Deactivated" }, { value: "ACTIVE", label: "Active" }, { value: "LOCKED", label: "Locked" }]
+          ? [{ value: "DEACTIVATED", label: "Suspended" }, { value: "ACTIVE", label: "Active" }, { value: "LOCKED", label: "Locked" }]
           : [{ value: "ACTIVE", label: "Active" }, { value: "LOCKED", label: "Locked" }],
       },
     } : {}),
@@ -123,38 +123,93 @@ function GiveAccess() {
     then={(r) => `/admin/users/${r.user_id}`} />;
 }
 
-function DeactivateUser({ user }: { user: Row }) {
+/** Suspend: no sign-in and no access at all; the role, plants and extra access are kept for when they return. */
+function SuspendUser({ user }: { user: Row }) {
   const [open, setOpen] = useState(false);
   const cache = useQueryClient();
   const toast = useToast();
   const { can } = useSession();
   const id = String(user.user_id);
-  const deactivate = useMutation({
-    mutationFn: () => unwrap(api.PATCH("/api/v1/admin/users/{user_id}", {
-      params: { path: { user_id: id } }, body: { status: "DEACTIVATED" },
-    })),
+  const suspended = user.status === "DEACTIVATED";
+  const change = useMutation({
+    mutationFn: () => call<Row>("POST", suspended ? "/admin/users/{user_id}/unsuspend" : "/admin/users/{user_id}/suspend", { params: { user_id: id } }),
     onSuccess: (saved) => {
       cache.setQueryData(["record", "/admin/users/{user_id}", id], saved);
       void cache.invalidateQueries({ queryKey: ["list", "/admin/users"] });
       void cache.invalidateQueries({ queryKey: ["list", "/admin/audit-log"] });
+      void cache.invalidateQueries({ queryKey: ["user-access", id] });
       setOpen(false);
-      toast("ERP access deactivated.");
+      toast(suspended ? "Access restored. They have exactly what they had before." : "Suspended. They are signed out and cannot sign in.");
     },
   });
-  if (!can("admin") || user.status === "DEACTIVATED") return null;
+  if (!can("admin")) return null;
+  const name = String(user.display_name || user.email);
+  const verb = suspended ? "Restore access" : "Suspend access";
   return <>
-    <button type="button" className="btn btn-danger" onClick={() => { deactivate.reset(); setOpen(true); }}>Deactivate access</button>
-    <Dialog open={open} title="Deactivate ERP access?" onClose={() => { if (!deactivate.isPending) setOpen(false); }}
+    <button type="button" className={suspended ? "btn btn-primary" : "btn btn-danger"} onClick={() => { change.reset(); setOpen(true); }}>{verb}</button>
+    <Dialog open={open} title={suspended ? "Restore this person's access?" : "Suspend this person?"} onClose={() => { if (!change.isPending) setOpen(false); }}
       footer={<>
-        <button type="button" className="btn" disabled={deactivate.isPending} onClick={() => setOpen(false)}>Cancel</button>
-        <button type="button" className="btn btn-danger" disabled={deactivate.isPending} onClick={() => deactivate.mutate()}>
-          {deactivate.isPending ? "Deactivating…" : "Deactivate access"}
+        <button type="button" className="btn" disabled={change.isPending} onClick={() => setOpen(false)}>Cancel</button>
+        <button type="button" className={suspended ? "btn btn-primary" : "btn btn-danger"} disabled={change.isPending} onClick={() => change.mutate()}>
+          {change.isPending ? "Working…" : verb}
         </button>
       </>}>
-      <p>This removes ERP access for {String(user.display_name || user.email)}. Their role and plant assignments stay on record.</p>
-      <ErrorAlert error={deactivate.error} />
+      {suspended
+        ? <p>{name} will be able to sign in again, with the same role, plants and extra access they had before they were suspended.</p>
+        : <p>{name} is signed out now and cannot sign in or open anything until you restore them. Their role, plants and extra access stay on record.</p>}
+      <ErrorAlert error={change.error} />
     </Dialog>
   </>;
+}
+
+type UserAccess = {
+  role: string; editable: boolean; role_permissions: string[]; role_modules: string[]; permissions: string[]; modules: string[];
+  extra_permissions: string[]; removed_permissions: string[]; extra_modules: string[]; removed_modules: string[]; mfa_required: boolean;
+};
+
+/** What this person can do: their role's access with ticks added or removed. */
+function UserAccessCard({ user, roles }: { user: Row; roles: AdminRole[] }) {
+  const id = String(user.user_id);
+  const cache = useQueryClient();
+  const toast = useToast();
+  const { can } = useSession();
+  const key = ["user-access", id, user.role];
+  const access = useQuery({ queryKey: key, queryFn: () => call<UserAccess>("GET", "/admin/users/{user_id}/access", { params: { user_id: id } }) });
+  const [draft, setDraft] = useState<Access | null>(null);
+  const save = useMutation({
+    mutationFn: (body: Access) => call<UserAccess>("PUT", "/admin/users/{user_id}/access", { params: { user_id: id }, body }),
+    onSuccess: (saved) => {
+      cache.setQueryData(key, saved);
+      void cache.invalidateQueries({ queryKey: ["list", "/admin/audit-log"] });
+      setDraft(null);
+      toast("Access saved. It applies on their next request.");
+    },
+  });
+  if (!can("admin")) return null;
+  if (access.isPending) return <Card title="Access"><Spinner label="Loading access" /></Card>;
+  if (access.error || !access.data) return <Card title="Access"><ErrorAlert error={access.error} title="Could not load access" onRetry={() => void access.refetch()} /></Card>;
+  const data = access.data;
+  const role = roles.find((candidate) => candidate.code === data.role);
+  if (!role) return null;
+  const base = { ...role, permissions: data.role_permissions, modules: data.role_modules };
+  const saved: Access = { permissions: data.permissions, modules: data.modules };
+  const value = draft ?? saved;
+  const dirty = draft !== null && !sameAccess(draft, saved);
+  const suspended = user.status === "DEACTIVATED";
+  const extras = data.extra_permissions.length + data.extra_modules.length;
+  const removed = data.removed_permissions.length + data.removed_modules.length;
+  return <Card title="Access"
+    actions={data.editable && !suspended ? <button type="button" className="btn btn-primary" disabled={!dirty || save.isPending} onClick={() => draft && save.mutate(draft)}>{save.isPending ? "Saving…" : "Save access"}</button> : undefined}>
+    {!data.editable
+      ? <p className="small muted">This is an administrator. Administrator access is fixed and cannot be changed.</p>
+      : <p className="small muted">
+        {extras || removed ? `Different from the ${role.name} role: ${extras} added, ${removed} removed.` : `Same as the ${role.name} role.`}
+        {suspended && " Suspended people keep this, but it cannot be used until they are restored."}
+        {data.mfa_required && " This access needs the authenticator code at sign-in."}
+      </p>}
+    <AccessEditor role={base} roles={roles} value={value} onChange={setDraft} disabled={!data.editable || suspended || save.isPending} />
+    <ErrorAlert error={save.error} />
+  </Card>;
 }
 
 function UserDetail() {
@@ -176,16 +231,18 @@ function UserDetail() {
             if (issue) return issue;
           }
           if ("status" in body && body.status !== "ACTIVE" && body.status !== "LOCKED")
-            return { status: "Choose a status or use Deactivate access." };
+            return { status: "Choose a status or use Suspend access." };
           return null;
         },
       }] : undefined}
       render={(r) => <>
         {!roles && <Card><RoleCatalogFeedback catalog={catalog} /></Card>}
-        <Card title="ERP access" actions={<><ResetPasswordButton user={r} /><DeactivateUser user={r} /></>}>
+        <Card title="ERP access" actions={<><ResetPasswordButton user={r} /><SuspendUser user={r} /></>}>
           <span className="row"><StatusBadge status={String(r.status)} /><span>{r.all_plants ? "All plants"
             : Array.isArray(r.unit_ids) && r.unit_ids.length ? `${r.unit_ids.length} assigned plants` : "No plants assigned"}</span></span>
+          {r.status === "DEACTIVATED" && <p className="small muted" style={{ marginBottom: 0 }}>Suspended: this person cannot sign in or open anything. Restore access gives back exactly what they had.</p>}
         </Card>
+        {roles && <UserAccessCard user={r} roles={roles} />}
         <AutoView data={r} omit={["all_plants", "status"]} />
       </>}
       related={[{ title: "Recent activity", path: "/admin/audit-log", query: (r) => ({ actor_user_id: r.user_id, limit: 20 }), columns: ["occurred_at", "action", "entity_type", "details"] }]} />
