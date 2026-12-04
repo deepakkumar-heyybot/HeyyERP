@@ -283,3 +283,12 @@ suspended.
 **Who is let in by default.** A person who signs up on their own has an account only: no membership
 of the company, so every ERP request is refused (403). Once added to the company they still have no
 ERP profile and no access (403, "No ERP profile") until an administrator gives them a role.
+
+**Authenticator code for everyone (setting `mfaForAll`).** Off by default: only Admin, MD, Accounts and
+anyone holding a money permission (`fin.voucher`, `fin.bill`, `fin.pay`) need the code. Switched on,
+every person who signs in with a password needs it, and anyone without it is asked to set it up at
+their next sign-in (until then the ERP refuses them). Shop-floor PIN and SMS sign-ins cannot give a
+second factor, so the switch does not apply to them. It is stored with the other company settings,
+but only the system administrator sees or changes it: the settings list and the single-setting read
+hide it from every other role, and changing it needs the `admin` permission that only ADMIN holds.
+Every change is in the audit log.

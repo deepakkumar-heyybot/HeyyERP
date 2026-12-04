@@ -38,7 +38,9 @@ export async function sendAuthEmail(input: {
     await deliver(input);
     if (trace && !trace.error) trace.sent += 1;
   } catch (error) {
-    if (trace) trace.error = error instanceof Error ? error.message.slice(0, 200) : "The e-mail could not be sent";
+    const reason = error instanceof Error ? error.message.slice(0, 200) : "The e-mail could not be sent";
+    console.error(`[mail] could not send "${input.subject}" to a ${input.to.split("@")[1] ?? "?"} address: ${reason}`);
+    if (trace) trace.error = reason;
     throw error;
   }
 }

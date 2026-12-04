@@ -26,6 +26,7 @@ class SettingDef:
     minimum: int | None = None
     maximum: int | None = None
     options: tuple[str, ...] = ()
+    admin_only: bool = False  # hidden from everyone but the system administrator
 
 
 SETTINGS: tuple[SettingDef, ...] = (
@@ -66,6 +67,11 @@ SETTINGS: tuple[SettingDef, ...] = (
                options=("YEARLY", "HALF_YEARLY")),
     SettingDef("language", "enum", "EN", "User interface language", "RULE-17", options=("EN",)),
     # Not numbered in the BRD: stated as defaults in use for unanswered questions.
+    # Security. Only the system administrator sees or changes this one (not shown to anyone else).
+    SettingDef("mfaForAll", "bool", False, "Require the authenticator code from everyone who signs "
+               "in with a password. On: each person without it must set it up at their next "
+               "sign-in. Off: only Admin, MD, Accounts and anyone with money rights. "
+               "Shop-floor PIN and SMS sign-ins are not affected.", "DEFAULT", admin_only=True),
     SettingDef("creditLimitBlock", "bool", False, "Block (not just warn) when a customer is over "
                "the credit limit", "DEFAULT"),
     # Costing: each company chooses how finished goods and cost of sales are valued and booked.

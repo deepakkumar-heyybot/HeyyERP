@@ -107,6 +107,9 @@ class UserOut(BaseModel):
     status: UserStatus
     all_plants: bool
     unit_ids: list[UUID]
+    # Invited but has not yet set a password or joined by company sign-in. Unknown (false) when
+    # the sign-in service cannot be asked.
+    invited: bool = False
 
 
 class InvitedOut(UserOut):
@@ -115,15 +118,27 @@ class InvitedOut(UserOut):
 
 
 USER_SQL = (
-    "SELECT u.user_id, u.email, u.display_name, u.phone, r.code AS role, u.department_id, "
-    "u.status, COALESCE((SELECT array_agg(s.unit_id ORDER BY s.unit_id) FROM "
+    "SELECT u.user_id, u.auth_subject, u.email, u.display_name, u.phone, r.code AS role, "
+    "u.department_id, u.status, COALESCE((SELECT array_agg(s.unit_id ORDER BY s.unit_id) FROM "
     "erp.user_unit_scope s WHERE s.user_id = u.user_id), ARRAY[]::uuid[]) AS unit_ids "
     "FROM erp.app_user u JOIN erp.role r ON r.tenant_id = u.tenant_id AND r.role_id = u.role_id"
 )
 
 
-def user_out(row: dict[str, Any]) -> UserOut:
-    return UserOut(**row, all_plants=not row["unit_ids"])
+def user_out(row: dict[str, Any], invited: bool = False) -> UserOut:
+    fields = {k: v for k, v in row.items() if k != "auth_subject"}
+    return UserOut(**fields, all_plants=not row["unit_ids"], invited=invited)
+
+
+async def invited_among(subjects: list[str]) -> set[str]:
+    """Of these sign-ins, the ones that have not finished joining (asked of the sign-in service)."""
+    if not subjects:
+        return set()
+    try:
+        answer = await auth_service.call("/users/activation", {"ids": subjects}, timeout=3)
+    except HTTPException:
+        return set()
+    return set(subjects) - set(answer.get("activated", subjects))
 
 
 async def fetch_user(ctx: Ctx, user_id: UUID) -> dict[str, Any] | None:
@@ -242,8 +257,9 @@ async def list_users(
     total = await count(
         ctx, "SELECT count(*) FROM erp.app_user u JOIN erp.role r ON r.role_id = u.role_id"
         f"{where}", params)
-    return Page(items=[user_out(i) for i in items], total=total, limit=page.limit,
-                offset=page.offset)
+    waiting = await invited_among([i["auth_subject"] for i in items])
+    return Page(items=[user_out(i, i["auth_subject"] in waiting) for i in items], total=total,
+                limit=page.limit, offset=page.offset)
 
 
 @router.get("/users/{user_id}", response_model=UserOut)
@@ -251,7 +267,7 @@ async def get_user(user_id: UUID, ctx: Ctx = Depends(manage)) -> UserOut:
     row = await fetch_user(ctx, user_id)
     if row is None:
         raise not_found("User")
-    return user_out(row)
+    return user_out(row, row["auth_subject"] in await invited_among([row["auth_subject"]]))
 
 
 @router.post("/users", response_model=UserOut, status_code=status.HTTP_201_CREATED)

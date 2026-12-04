@@ -119,6 +119,19 @@ export function internalRoutes(auth: AuthInstance, record: ReturnType<typeof aud
     return context.json({ sent: mail.sent, email_error: mail.error ?? null });
   });
 
+  // Who has finished joining: a password set, a company account linked, or a shop-floor phone.
+  // An invited person who has not opened the e-mail is not in this list.
+  app.post("/users/activation", async (context) => {
+    const body = (await context.req.json().catch(() => ({}))) as { ids?: unknown };
+    const ids = (Array.isArray(body.ids) ? body.ids : []).slice(0, 500).map(String);
+    if (!ids.length) return context.json({ activated: [] });
+    const found = await pool.query(
+      `SELECT DISTINCT a."userId" AS id FROM auth.account a
+        WHERE a."userId" = ANY($1) AND (a.password IS NOT NULL OR a."providerId" <> 'credential')
+       UNION SELECT p."userId" FROM auth."shopPhone" p WHERE p."userId" = ANY($1)`, [ids]);
+    return context.json({ activated: found.rows.map((r: { id: string }) => r.id) });
+  });
+
   // Is a mail service set up at all? Says nothing about the secret itself.
   app.get("/mail-status", (context) => context.json({ configured: mailConfigured() }));
 

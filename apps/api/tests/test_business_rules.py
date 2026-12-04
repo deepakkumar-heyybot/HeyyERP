@@ -52,7 +52,9 @@ class TestApi:
     def test_everyone_can_read_and_defaults_are_shown(self, make_client):
         for role in ("OPERATOR", "STORES", "ADMIN"):
             rules = {r["key"]: r for r in make_client(role).get(S).json()}
-            assert len(rules) == len(SETTINGS)
+            # Everyone reads every rule, except those only the system administrator may see.
+            visible = [x for x in SETTINGS if role == "ADMIN" or not x.admin_only]
+            assert len(rules) == len(visible)
         grn = rules["grnTolPct"]
         assert grn["value"] == 10 and grn["is_default"] is True and grn["rule"] == "RULE-01"
         assert grn["status"] == "APPLIED" and grn["changed_by"] is None

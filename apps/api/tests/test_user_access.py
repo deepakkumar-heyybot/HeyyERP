@@ -20,7 +20,7 @@ def auth_calls(monkeypatch, api_database):
     class Calls(list):
         def __init__(self) -> None:
             super().__init__()
-            self.state: dict = {"mail": True, "fail": set()}
+            self.state: dict = {"mail": True, "fail": set(), "invited": set()}
 
     calls = Calls()
     state = calls.state
@@ -40,6 +40,8 @@ def auth_calls(monkeypatch, api_database):
             if not state["mail"]:
                 return {"email_sent": False, "email_error": "No mail service is set up"}
             return {"email_sent": True}
+        if path == "/users/activation":
+            return {"activated": [i for i in body["ids"] if i not in state["invited"]]}
         if path.endswith("/reset-password"):
             return {"sent": state["mail"]}
         return {}
@@ -223,3 +225,22 @@ def test_the_last_administrator_cannot_be_suspended(make_client, api_database, a
     own = sql(api_database, "select user_id from erp.app_user where auth_subject = %s",
               me_admin["user_id"] if "user_id" in me_admin else "u-ADMIN")
     assert make_client("ADMIN").post(f"{U}/{own[0][0]}/suspend").status_code == 409
+
+
+def test_a_person_shows_as_invited_until_they_have_set_up_their_sign_in(
+        make_client, api_database, auth_calls):
+    uid, user_id = person(make_client, api_database)
+    auth_calls.state["invited"] = {uid}  # invited, has not opened the e-mail
+    listed = make_client("ADMIN").get(U).json()["items"]
+    assert next(r for r in listed if r["user_id"] == user_id)["invited"] is True
+    assert make_client("ADMIN").get(f"{U}/{user_id}").json()["invited"] is True
+    auth_calls.state["invited"] = set()  # set a password
+    listed = make_client("ADMIN").get(U).json()["items"]
+    assert next(r for r in listed if r["user_id"] == user_id)["invited"] is False
+    assert make_client("ADMIN").get(f"{U}/{user_id}").json()["invited"] is False
+    # The sign-in service cannot be asked: the list still works and nobody is guessed to be waiting.
+    auth_calls.state["invited"] = {uid}
+    auth_calls.state["fail"] = {"/activation"}
+    answer = make_client("ADMIN").get(U)
+    assert answer.status_code == 200
+    assert all(r["invited"] is False for r in answer.json()["items"])

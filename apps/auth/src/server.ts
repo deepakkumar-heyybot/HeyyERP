@@ -22,4 +22,4 @@ if ((process.env.AUTH_INTERNAL_TOKEN ?? "").length < 32) console.warn("[auth] AU
 if (!process.env.RESEND_SMTP_PASSWORD) console.warn("[auth] RESEND_SMTP_PASSWORD is not set: no e-mail (invitations, password resets, verification) can be sent.");
 
 const port = Number(process.env.PORT ?? 3001);
-serve({ fetch: app.fetch, port }, () => console.info(`heyyERP auth listening on ${port}`));
+serve({ fetch: app.fetch, port }, () => console.info(`heyyERP auth listening on ${port} (build ${(process.env.RAILWAY_GIT_COMMIT_SHA ?? "local").slice(0, 7)}, mail ${process.env.RESEND_SMTP_PASSWORD ? "set" : "NOT set"}, internal token ${(process.env.AUTH_INTERNAL_TOKEN ?? "").length >= 32 ? "set" : "NOT set"})`));

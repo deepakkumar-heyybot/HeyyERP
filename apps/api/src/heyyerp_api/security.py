@@ -30,6 +30,9 @@ MFA_REQUIRED_ROLES = frozenset({"ADMIN", "MD", "ACCOUNTS"})
 MFA_PERMISSIONS = frozenset({"fin.voucher", "fin.bill", "fin.pay"})
 
 
+SHOP_FLOOR_METHODS = frozenset({"pin", "otp"})
+
+
 def needs_mfa(role: str, permissions: Iterable[str]) -> bool:
     return role in MFA_REQUIRED_ROLES or not MFA_PERMISSIONS.isdisjoint(permissions)
 
@@ -44,6 +47,7 @@ class Profile:
     permissions: frozenset[str]
     modules: frozenset[str]
     unit_ids: frozenset[UUID] | None  # None means all plants
+    mfa_for_all: bool = False  # the company setting mfaForAll
 
 
 @dataclass(frozen=True)
@@ -63,7 +67,10 @@ class Principal:
 
     @property
     def mfa_required(self) -> bool:
-        return needs_mfa(self.profile.role, self.profile.permissions)
+        # The company switch asks everyone for the code, except a shop-floor PIN or SMS sign-in,
+        # which has no second factor to give.
+        everyone = self.profile.mfa_for_all and self.sign_in_method not in SHOP_FLOOR_METHODS
+        return everyone or needs_mfa(self.profile.role, self.profile.permissions)
 
     def may_see_unit(self, unit_id: UUID | None) -> bool:
         scope = self.profile.unit_ids
@@ -188,7 +195,12 @@ async def fetch_profile(db: AsyncSession, tenant_id: UUID, auth_user_id: str) ->
             {"id": user["user_id"]})).all()
         granted, opened = apply_overrides(permissions, modules, changes)
         permissions, modules = list(granted), list(opened)
+    switch = (await db.execute(text(
+        "SELECT setting_value FROM erp.business_setting WHERE setting_key = 'mfaForAll' "
+        "AND effective_from <= now() AND (effective_to IS NULL OR effective_to > now()) "
+        "ORDER BY effective_from DESC LIMIT 1"))).scalar()
     return Profile(
+        mfa_for_all=switch is True or switch == "true",
         app_user_id=user["user_id"],
         display_name=user["display_name"],
         role=user["role"],

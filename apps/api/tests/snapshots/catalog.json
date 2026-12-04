@@ -516,6 +516,11 @@
    "default": "EN",
    "rule": "RULE-17"
   },
+  "mfaForAll": {
+   "kind": "bool",
+   "default": false,
+   "rule": "DEFAULT"
+  },
   "creditLimitBlock": {
    "kind": "bool",
    "default": false,

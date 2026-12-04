@@ -3,11 +3,13 @@
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
 
 from heyyerp_api.business_rules import service
+from heyyerp_api.business_rules.registry import BY_KEY
 from heyyerp_api.masters.common import Ctx, Strict, read_ctx, requires
+from heyyerp_api.security import has_permission
 
 router = APIRouter(tags=["business rules"])
 manage = requires("admin")
@@ -41,12 +43,16 @@ class RuleVersion(BaseModel):
 
 @router.get("/settings", response_model=list[RuleOut])
 async def list_rules(ctx: Ctx = Depends(read_ctx)) -> list[RuleOut]:
-    return [RuleOut(**r) for r in await service.all_current(ctx)]
+    see_all = has_permission(ctx.principal, "admin")
+    return [RuleOut(**r) for r in await service.all_current(ctx)
+            if see_all or not BY_KEY[r["key"]].admin_only]
 
 
 @router.get("/settings/{key}", response_model=RuleOut)
 async def get_rule(key: str, ctx: Ctx = Depends(read_ctx)) -> RuleOut:
-    service.definition(key)
+    spec = service.definition(key)
+    if spec.admin_only and not has_permission(ctx.principal, "admin"):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"No business rule named {key!r}")
     return RuleOut(**next(r for r in await service.all_current(ctx) if r["key"] == key))
 
 

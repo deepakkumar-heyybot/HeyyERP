@@ -15,7 +15,9 @@ from heyyerp_api.config import get_settings
 override: dict[str, Any] = {}
 
 
-async def call(path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+async def call(
+    path: str, body: dict[str, Any] | None = None, timeout: float = 15,
+) -> dict[str, Any]:
     """POST to an internal route; 503 if it is not set up or cannot be reached."""
     if "call" in override:
         return await override["call"](path, body or {})  # type: ignore[no-any-return]
@@ -24,7 +26,7 @@ async def call(path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
                             "User accounts cannot be managed: AUTH_INTERNAL_TOKEN is not set")
     try:
-        async with httpx.AsyncClient(base_url=cfg.auth_base_url, timeout=15) as client:
+        async with httpx.AsyncClient(base_url=cfg.auth_base_url, timeout=timeout) as client:
             answer = await client.post(
                 f"/internal{path}", json=body or {},
                 headers={"Authorization": f"Bearer {cfg.auth_internal_token}"})
