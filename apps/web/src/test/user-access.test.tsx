@@ -304,6 +304,14 @@ describe("User access editor", () => {
     await waitFor(() => expect(app.user().status).toBe("DEACTIVATED"));
   });
 
+  it("shows a person who has not opened the invitation as Invited, and offers to send it again", async () => {
+    openAccess(userPath, { user: { ...savedUser, status: "ACTIVE", invited: true } as Schemas["UserOut"] });
+    expect(await screen.findByText("Invited, not joined yet")).toBeVisible();
+    expect(screen.getByText(/has not yet set a password/)).toBeVisible();
+    expect(screen.getByRole("button", { name: "Send invitation again" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Reset password" })).not.toBeInTheDocument();
+  });
+
   it("starts from the role's own access, and saves extra and removed ticks as the full lists", async () => {
     const app = openAccess(userPath, { user: { ...savedUser, status: "ACTIVE" } });
     const grn = await screen.findByRole("checkbox", { name: /grn\.post/ });

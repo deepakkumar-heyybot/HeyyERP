@@ -46,7 +46,7 @@ const Users = () => (
       columns={[{ key: "display_name", label: "Name" }, { key: "email" }, { key: "role" },
         { key: "all_plants", label: "Plant access", render: (r) => r.all_plants ? "All plants"
           : Array.isArray(r.unit_ids) && r.unit_ids.length ? `${r.unit_ids.length} assigned` : "No plants assigned" },
-        { key: "status", render: (r) => <StatusBadge status={String(r.status)} /> }]}
+        { key: "status", render: (r) => r.invited && r.status === "ACTIVE" ? <Badge tone="warn">Invited, not joined yet</Badge> : <StatusBadge status={String(r.status)} /> }]}
       rowLink={(r) => `/admin/users/${r.user_id}`} create={{ to: "/admin/users/new", label: "Give access", permission: "admin" }} />
     <PendingAdminCapabilities />
   </T>
@@ -238,8 +238,9 @@ function UserDetail() {
       render={(r) => <>
         {!roles && <Card><RoleCatalogFeedback catalog={catalog} /></Card>}
         <Card title="ERP access" actions={<><ResetPasswordButton user={r} /><SuspendUser user={r} /></>}>
-          <span className="row"><StatusBadge status={String(r.status)} /><span>{r.all_plants ? "All plants"
+          <span className="row">{r.invited && r.status === "ACTIVE" ? <Badge tone="warn">Invited, not joined yet</Badge> : <StatusBadge status={String(r.status)} />}<span>{r.all_plants ? "All plants"
             : Array.isArray(r.unit_ids) && r.unit_ids.length ? `${r.unit_ids.length} assigned plants` : "No plants assigned"}</span></span>
+          {r.invited === true && r.status === "ACTIVE" && <p className="small muted" style={{ marginBottom: 0 }}>This person has not yet set a password. They can sign in only after opening the invitation e-mail and choosing one. If the e-mail did not arrive, use Send invitation again.</p>}
           {r.status === "DEACTIVATED" && <p className="small muted" style={{ marginBottom: 0 }}>Suspended: this person cannot sign in or open anything. Restore access gives back exactly what they had.</p>}
         </Card>
         {roles && <UserAccessCard user={r} roles={roles} />}

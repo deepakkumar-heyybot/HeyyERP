@@ -173,11 +173,11 @@ export function ResetPasswordButton({ user }: { user: Record<string, unknown> })
   });
   if (!can("admin") || user.status === "DEACTIVATED") return null;
   return <>
-    <button type="button" className="btn" onClick={() => { reset.reset(); setOpen(true); }}>Reset password</button>
-    <Dialog open={open} title="Reset this person's password?" onClose={() => { if (!reset.isPending) setOpen(false); }}
+    <button type="button" className="btn" onClick={() => { reset.reset(); setOpen(true); }}>{user.invited ? "Send invitation again" : "Reset password"}</button>
+    <Dialog open={open} title={user.invited ? "Send the invitation again?" : "Reset this person's password?"} onClose={() => { if (!reset.isPending) setOpen(false); }}
       footer={<>
         <button type="button" className="btn" disabled={reset.isPending} onClick={() => setOpen(false)}>Cancel</button>
-        <button type="button" className="btn btn-primary" disabled={reset.isPending} onClick={() => reset.mutate()}>{reset.isPending ? "Sending…" : "Reset password"}</button>
+        <button type="button" className="btn btn-primary" disabled={reset.isPending} onClick={() => reset.mutate()}>{reset.isPending ? "Sending…" : user.invited ? "Send invitation" : "Reset password"}</button>
       </>}>
       <p style={{ margin: 0 }}>A one-time link to set a new password is e-mailed to {String(user.display_name || user.email)}. Use this too if the first invitation e-mail never arrived.</p>
       {unavailable(reset.error) ? <Notice tone="warn">The connected API does not offer admin password reset.</Notice> : <ErrorAlert error={reset.error} />}
